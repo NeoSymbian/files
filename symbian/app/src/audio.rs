@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! FA9, the audio player (files2-view-audio): a track of the open folder plays through NeoAudio (AUDIOD) from a
 //! worker thread; the UI polls where it is. The folder's other tracks follow (shuffle, repeat the folder or the
-//! track). Playback pauses when Files goes to the background and stops when the player closes.
+//! track). Playback goes on when Files goes to the background (FA9 M1b): the track is the shell's media session (TP3,
+//! `MEDIA`), whose buttons in the shade and on home come back as `AppEvent::Media`; another player taking over sends
+//! PAUSE. It stops when the player closes (Back, or Files closed in Open apps), and the session ends with it.
 //!
 //! NeoAudio sends no events: the worker reads its INFO after every WRITE. A call or the ringtone takes the speaker
 //! (state PREEMPTED, the stream goes on unheard), so the worker pauses the stream and resumes it where it was when
@@ -20,11 +22,12 @@ use e32::ipc::{Session, TIpcArgs, TVersion};
 use e32::sync::{Mutex, Semaphore};
 use e32::sys::{TPtr8, TPtrC8};
 use e32::{dprintln, time};
-use files_ui::audio as words;
+use files_ui::audio::{self as words, Told};
 use fs_e32::E32Fs;
 use neo_format_media::{Error, ReadAt, Track};
 use neo_fs::{File as _, Fs as _, Open};
 use neoapp::App;
+use neoapp::media::{self, caps, cmd, modes};
 use neoaudio::{Info, op, state};
 
 /// The decoders keep their tables on it (as the picture worker's).
@@ -41,7 +44,6 @@ const END_POLL_US: i32 = 50_000;
 pub const POLL_US: i32 = 250_000;
 /// Before this, Previous goes to the previous track; after, to the start of this one.
 const RESTART_MS: u64 = 3000;
-pub const FOOTER: &str = "Stops when you leave Files.";
 
 /// What the worker is doing with the track the UI last loaded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,8 +65,6 @@ enum Cmd {
     Load(u32, String, u64, bool),
     Play,
     Pause,
-    /// Files went to the background: pause, unless a call has the speaker (then held, to resume after it).
-    Hide,
     Seek(u64),
     Stop,
 }
@@ -347,19 +347,6 @@ impl Worker {
                             p.state = Play::Paused;
                         }
                     }
-                    Cmd::Hide => {
-                        if let Some(p) = now
-                            .as_mut()
-                            .filter(|p| matches!(p.state, Play::Playing | Play::Held))
-                        {
-                            p.out.call(op::PAUSE, 1);
-                            p.state = if p.out.info().state == state::PREEMPTED {
-                                Play::Held
-                            } else {
-                                Play::Paused
-                            };
-                        }
-                    }
                     Cmd::Seek(ms) => {
                         if let Some(p) = now.as_mut() {
                             let f = p
@@ -455,6 +442,10 @@ pub struct Player {
     seed: u32,
     ms: u64,
     shown: (Play, u64),
+    /// The track's names for the media session.
+    title: String,
+    artist: String,
+    album: String,
 }
 
 /// FA9's state in [`State`].
@@ -462,8 +453,8 @@ pub struct Audio {
     w: Option<&'static Worker>,
     p: Option<Player>,
     n: u32,
-    /// Files is in the background: a track that ends doesn't start the next.
-    hidden: bool,
+    /// What the shell's media session was last told (None: no session).
+    told: Option<Told>,
 }
 
 impl Audio {
@@ -472,7 +463,7 @@ impl Audio {
             w: Worker::new().ok(),
             p: None,
             n: 0,
-            hidden: false,
+            told: None,
         }
     }
 
@@ -546,6 +537,9 @@ pub(crate) fn open(ui: &FilesApp, st: &mut State, o: &Open7) -> Result<&'static 
         seed: time::millis() as u32 | 1,
         ms: 0,
         shown: (Play::Idle, u64::MAX),
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
     });
     describe(ui, st).map_err(why)?;
     load(st, w, 0, true);
@@ -568,7 +562,10 @@ fn describe(ui: &FilesApp, st: &mut State) -> Result<(), i32> {
     let (t, size) = open_track(&st.fs, &path).map_err(media_code)?;
     p.ms = t.info.ms();
     let dir = neo_fs::path::parent(&path).unwrap_or_default();
-    ui.set_audio_title(words::title(&t.tags.title, name).into());
+    p.title = words::title(&t.tags.title, name);
+    p.artist = t.tags.artist.clone();
+    p.album = t.tags.album.clone();
+    ui.set_audio_title(p.title.as_str().into());
     ui.set_audio_sub(words::sub(&t.tags.artist, &t.tags.album).into());
     ui.set_audio_meta(words::meta(t.format.name(), t.info.kbps, t.info.rate, size, &dir).into());
     ui.set_audio_total(words::time(p.ms).into());
@@ -578,7 +575,7 @@ fn describe(ui: &FilesApp, st: &mut State) -> Result<(), i32> {
     let many = p.list.len() > 1;
     ui.set_audio_has_prev(many || p.repeat != 0);
     ui.set_audio_has_next(many || p.repeat != 0);
-    ui.set_fa7_footer(FOOTER.into());
+    ui.set_fa7_footer(words::FOOTER.into());
     p.shown = (Play::Idle, u64::MAX);
     drop(t);
     crate::fa3::opened(st, &path);
@@ -713,10 +710,7 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
     }
     if state == Play::Ended {
         match next_of(p, true) {
-            Some(to) => {
-                let play = !st.audio.hidden;
-                return go(ui, st, to, play);
-            }
+            Some(to) => return go(ui, st, to, true),
             None => {
                 // the folder played through: back to its first track, paused
                 p.shown = (Play::Idle, u64::MAX);
@@ -724,6 +718,7 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
             }
         }
     }
+    tell(app, p, &mut st.audio.told, state, pos);
     if p.shown == (state, pos / 1000) {
         return;
     }
@@ -740,22 +735,97 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
     });
 }
 
-/// The player closes (Back, Show as hex): the stream stops.
-pub(crate) fn close(st: &mut State) {
+/// The player closes (Back, Show as hex): the stream stops and the media session ends.
+pub(crate) fn close(app: &App, st: &mut State) {
     if st.audio.p.take().is_some()
         && let Some(w) = st.audio.w
     {
         w.post(Cmd::Stop);
     }
+    if st.audio.told.take().is_some()
+        && let Err(e) = app.end_media()
+    {
+        dprintln!("files: media end {}", e);
+    }
 }
 
-/// Files went to the background ("Stops when you leave Files") or came back. A call that brings Phone to the front
-/// has the speaker already: the worker holds the track and resumes it after the call.
-pub(crate) fn visible(st: &mut State, shown: bool) {
-    st.audio.hidden = !shown;
-    if let (false, Some(w), Some(_)) = (shown, st.audio.w, st.audio.p.as_ref()) {
-        w.post(Cmd::Hide);
+/// Unix ms, as the shell keeps time for the session (whole seconds).
+fn unix_ms() -> u64 {
+    u64::try_from(time::utc_now().0).unwrap_or(0) * 1000
+}
+
+/// Tell the shell's media session what plays, when it changed for it ([`words::tell_again`]). A call holds the track:
+/// the session shows Paused. Loading and the moment a track ends aren't told (the next state follows within a poll).
+fn tell(app: &App, p: &Player, told: &mut Option<Told>, play: Play, pos: u64) {
+    let state = match play {
+        Play::Playing => media::state::PLAYING,
+        Play::Paused | Play::Held => media::state::PAUSED,
+        Play::Failed(_) => media::state::STOPPED,
+        Play::Idle | Play::Ended => return,
+    };
+    let modes =
+        if p.shuffle { modes::SHUFFLE } else { 0 } | if p.repeat != 0 { modes::REPEAT } else { 0 };
+    let now = Told {
+        track: p.n,
+        state,
+        modes,
+        moving: state == media::state::PLAYING,
+        pos_ms: pos,
+        at_ms: unix_ms(),
+    };
+    if !words::tell_again(told.as_ref(), &now) {
+        return;
     }
+    let many = p.list.len() > 1 || p.repeat != 0;
+    let s = media::Session {
+        state,
+        caps: caps::PLAY
+            | caps::PAUSE
+            | caps::SEEK
+            | caps::SHUFFLE
+            | caps::REPEAT
+            | if many { caps::NEXT | caps::PREV } else { 0 },
+        modes,
+        title: p.title.clone(),
+        artist: p.artist.clone(),
+        album: p.album.clone(),
+        art: 0,
+        duration_ms: u32::try_from(p.ms).unwrap_or(u32::MAX),
+        position_ms: u32::try_from(if p.ms > 0 { pos.min(p.ms) } else { pos }).unwrap_or(u32::MAX),
+        at: now.at_ms,
+    };
+    match app.media(&s) {
+        Ok(()) => *told = Some(now),
+        Err(e) => dprintln!("files: media {}", e),
+    }
+}
+
+/// A button of the session (the shade's or home's Media card) or PAUSE from the shell (another player took over).
+pub(crate) fn command(app: &App, ui: &FilesApp, st: &mut State, c: u8, arg: u32) {
+    let (Some(w), Some(p)) = (st.audio.w, st.audio.p.as_mut()) else {
+        return;
+    };
+    let (n, state, _) = w.now();
+    let playing = n == p.n && matches!(state, Play::Playing | Play::Held);
+    let a = match c {
+        cmd::PLAY if !playing => Act::Toggle,
+        cmd::PAUSE if playing => Act::Toggle,
+        cmd::NEXT => Act::Next,
+        cmd::PREV => Act::Prev,
+        cmd::SEEK if p.ms > 0 => Act::Seek(arg as f32 / p.ms as f32),
+        cmd::SHUFFLE if (arg != 0) != p.shuffle => Act::Shuffle,
+        cmd::REPEAT if (arg != 0) != (p.repeat != 0) => {
+            // on: the folder; off from either
+            p.repeat = if arg != 0 { 1 } else { 0 };
+            ui.set_audio_repeat(p.repeat as i32);
+            let many = p.list.len() > 1 || p.repeat != 0;
+            ui.set_audio_has_prev(many);
+            ui.set_audio_has_next(many);
+            return poll(app, ui, st);
+        }
+        _ => return,
+    };
+    act(app, ui, st, a);
 }
 
 /// A WAV file: `fmt ` (PCM or float), the names as LIST/INFO, the samples.

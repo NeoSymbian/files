@@ -25,7 +25,7 @@ component Round inherits Rectangle {
         if root.label != "": Text {
             text: root.label;
             color: #ffffff;
-            font-size: 10 * Theme.dp;
+            font-size: 10 * Theme.dp * Theme.font-scale;
             font-weight: 600;
             horizontal-alignment: center;
         }
@@ -250,7 +250,7 @@ export component VideoView inherits Rectangle {
                     width: root.width - 32 * Theme.dp;
                     text: root.info;
                     color: #b9bec7;
-                    font-size: 13 * Theme.dp;
+                    font-size: 13 * Theme.dp * Theme.font-scale;
                     overflow: elide;
                 }
                 HorizontalLayout {
@@ -261,7 +261,7 @@ export component VideoView inherits Rectangle {
                     Text {
                         text: root.now;
                         color: #ffffff;
-                        font-size: 12.5 * Theme.dp;
+                        font-size: 12.5 * Theme.dp * Theme.font-scale;
                         vertical-alignment: center;
                     }
                     Seek {
@@ -275,7 +275,7 @@ export component VideoView inherits Rectangle {
                     Text {
                         text: root.total;
                         color: #b9bec7;
-                        font-size: 12.5 * Theme.dp;
+                        font-size: 12.5 * Theme.dp * Theme.font-scale;
                         vertical-alignment: center;
                     }
                 }
@@ -303,7 +303,7 @@ export component VideoView inherits Rectangle {
                             chip := Text {
                                 text: root.speed;
                                 color: #ffffff;
-                                font-size: 13 * Theme.dp;
+                                font-size: 13 * Theme.dp * Theme.font-scale;
                                 font-weight: 600;
                             }
                             chip-touch := TouchArea {
@@ -361,7 +361,7 @@ export component VideoView inherits Rectangle {
             Text {
                 text: root.error;
                 color: #ffffff;
-                font-size: 17 * Theme.dp;
+                font-size: 17 * Theme.dp * Theme.font-scale;
                 font-weight: 600;
                 horizontal-alignment: center;
                 wrap: word-wrap;
@@ -369,7 +369,7 @@ export component VideoView inherits Rectangle {
             Text {
                 text: root.error-detail;
                 color: #b9bec7;
-                font-size: 13 * Theme.dp;
+                font-size: 13 * Theme.dp * Theme.font-scale;
                 horizontal-alignment: center;
                 wrap: word-wrap;
             }
@@ -383,7 +383,7 @@ export component VideoView inherits Rectangle {
                     ow := Text {
                         text: "Open with…";
                         color: #ffffff;
-                        font-size: 14 * Theme.dp;
+                        font-size: 14 * Theme.dp * Theme.font-scale;
                         font-weight: 600;
                     }
                     ot := TouchArea {

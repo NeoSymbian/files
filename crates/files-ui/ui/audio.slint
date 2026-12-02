@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // FA9 (audio): files2-view-audio. The cover (or the purple "no cover art" tile with its record), the title and
 // "Artist · Album", the seek bar with the times, shuffle / previous / play-pause / next / repeat, the format line,
-// and the footer: playback stops when you leave Files; Open in Music waits for a Music app (drawn disabled).
+// and the footer: playback goes on when you leave Files (TP3); Open in Music waits for a Music app (drawn disabled).
 
 import { Theme, Glyph, Button } from "@neoui/kit.slint";
 import { Footer } from "fa7.slint";
@@ -59,7 +59,7 @@ component Art inherits Rectangle {
         y: 102 * Theme.dp;
         text: "NO COVER ART";
         color: #ffffffcc;
-        font-size: 12 * Theme.dp;
+        font-size: 12 * Theme.dp * Theme.font-scale;
         font-weight: 700;
         letter-spacing: 1.2px;
     }
@@ -130,7 +130,7 @@ component Control inherits Rectangle {
         y: parent.height * 0.18;
         text: root.badge;
         color: Theme.text;
-        font-size: 10 * Theme.dp;
+        font-size: 10 * Theme.dp * Theme.font-scale;
         font-weight: 700;
     }
     touch := TouchArea {
@@ -191,7 +191,7 @@ export component AudioView inherits Rectangle {
                     text: root.title;
                     color: Theme.text;
                     font-family: "DejaVu Sans";
-                    font-size: 22 * Theme.dp;
+                    font-size: 22 * Theme.dp * Theme.font-scale;
                     font-weight: 700;
                     overflow: elide;
                 }
@@ -199,7 +199,7 @@ export component AudioView inherits Rectangle {
                     text: root.sub;
                     color: Theme.text-secondary;
                     font-family: "DejaVu Sans";
-                    font-size: 15 * Theme.dp;
+                    font-size: 15 * Theme.dp * Theme.font-scale;
                     overflow: elide;
                 }
                 Rectangle {
@@ -215,13 +215,13 @@ export component AudioView inherits Rectangle {
                     Text {
                         text: root.elapsed;
                         color: Theme.text-secondary;
-                        font-size: 12 * Theme.dp;
+                        font-size: 12 * Theme.dp * Theme.font-scale;
                     }
                     Text {
                         horizontal-stretch: 1;
                         text: root.total;
                         color: Theme.text-secondary;
-                        font-size: 12 * Theme.dp;
+                        font-size: 12 * Theme.dp * Theme.font-scale;
                         horizontal-alignment: right;
                     }
                 }
@@ -296,7 +296,7 @@ export component AudioView inherits Rectangle {
                 Text {
                     text: root.meta;
                     color: Theme.text-dim;
-                    font-size: 13 * Theme.dp;
+                    font-size: 13 * Theme.dp * Theme.font-scale;
                     horizontal-alignment: center;
                     overflow: elide;
                 }

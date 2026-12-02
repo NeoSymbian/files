@@ -101,7 +101,7 @@ component Pill inherits Rectangle {
     label := Text {
         text: root.text;
         color: root.flat && root.primary ? Theme.accent : root.flat ? Theme.text : white;
-        font-size: 15 * Theme.dp;
+        font-size: 15 * Theme.dp * Theme.font-scale;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -339,7 +339,7 @@ component FileCell inherits Rectangle {
             text: root.item.name;
             font-family: "DejaVu Sans";
             color: Theme.text;
-            font-size: 13.5 * Theme.dp;
+            font-size: 13.5 * Theme.dp * Theme.font-scale;
             font-weight: 500;
             horizontal-alignment: center;
             overflow: elide;
@@ -348,7 +348,7 @@ component FileCell inherits Rectangle {
         Text {
             text: root.item.short;
             color: Theme.text-dim;
-            font-size: 12 * Theme.dp;
+            font-size: 12 * Theme.dp * Theme.font-scale;
             horizontal-alignment: center;
             overflow: elide;
         }
@@ -457,7 +457,7 @@ component DriveItem inherits Rectangle {
 
 component SectionLabel inherits Text {
     color: Theme.text-dim;
-    font-size: 12.5 * Theme.dp;
+    font-size: 12.5 * Theme.dp * Theme.font-scale;
     font-weight: 600;
     letter-spacing: 0.8px;
 }
@@ -479,7 +479,7 @@ component HeadingLink inherits HorizontalLayout {
     Text {
         text: root.link;
         color: Theme.accent;
-        font-size: 14 * Theme.dp;
+        font-size: 14 * Theme.dp * Theme.font-scale;
         font-weight: 600;
         vertical-alignment: center;
         TouchArea {
@@ -558,7 +558,7 @@ component SwitchRow inherits Rectangle {
             Text {
                 text: root.hint;
                 color: Theme.text-dim;
-                font-size: 12.5 * Theme.dp;
+                font-size: 12.5 * Theme.dp * Theme.font-scale;
             }
         }
 
@@ -1433,7 +1433,7 @@ export component FilesApp inherits Window {
                             text: c;
                             font-family: "DejaVu Sans";
                             color: parent.here ? Theme.text : Theme.text-secondary;
-                            font-size: 13.5 * Theme.dp;
+                            font-size: 13.5 * Theme.dp * Theme.font-scale;
                             font-weight: 600;
                             vertical-alignment: center;
                         }
@@ -1564,7 +1564,7 @@ export component FilesApp inherits Window {
                                     text: f.name;
                                     font-family: "DejaVu Sans";
                                     color: Theme.text;
-                                    font-size: 14.5 * Theme.dp;
+                                    font-size: 14.5 * Theme.dp * Theme.font-scale;
                                     font-weight: 600;
                                     overflow: elide;
                                 }
@@ -1572,7 +1572,7 @@ export component FilesApp inherits Window {
                                 Text {
                                     text: f.detail;
                                     color: Theme.text-dim;
-                                    font-size: 12 * Theme.dp;
+                                    font-size: 12 * Theme.dp * Theme.font-scale;
                                 }
                             }
                         }
@@ -1612,7 +1612,7 @@ export component FilesApp inherits Window {
                                 text: r.name;
                                 font-family: "DejaVu Sans";
                                 color: Theme.text;
-                                font-size: 12.5 * Theme.dp;
+                                font-size: 12.5 * Theme.dp * Theme.font-scale;
                                 font-weight: 500;
                                 horizontal-alignment: center;
                                 overflow: elide;
@@ -1673,14 +1673,14 @@ export component FilesApp inherits Window {
                                     text: g.title;
                                     font-family: "DejaVu Sans";
                                     color: Theme.text-secondary;
-                                    font-size: 13.5 * Theme.dp;
+                                    font-size: 13.5 * Theme.dp * Theme.font-scale;
                                     font-weight: 600;
                                     vertical-alignment: bottom;
                                 }
                                 Text {
                                     text: "· " + g.count;
                                     color: Theme.text-dim;
-                                    font-size: 13.5 * Theme.dp;
+                                    font-size: 13.5 * Theme.dp * Theme.font-scale;
                                     font-weight: 500;
                                     vertical-alignment: bottom;
                                 }
@@ -1713,7 +1713,7 @@ export component FilesApp inherits Window {
                                         Text {
                                             text: g.more;
                                             color: white;
-                                            font-size: 16 * Theme.dp;
+                                            font-size: 16 * Theme.dp * Theme.font-scale;
                                             font-weight: 600;
                                         }
                                     }
@@ -1737,7 +1737,7 @@ export component FilesApp inherits Window {
                         height: 160 * Theme.dp;
                         text: root.empty-text;
                         color: Theme.text-dim;
-                        font-size: 15 * Theme.dp;
+                        font-size: 15 * Theme.dp * Theme.font-scale;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         wrap: word-wrap;
@@ -1770,7 +1770,7 @@ export component FilesApp inherits Window {
                         height: 40 * Theme.dp;
                         text: root.updating;
                         color: Theme.text-dim;
-                        font-size: 13 * Theme.dp;
+                        font-size: 13 * Theme.dp * Theme.font-scale;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -1808,7 +1808,7 @@ export component FilesApp inherits Window {
                     if root.updating != "": Text {
                         text: root.updating;
                         color: Theme.text-dim;
-                        font-size: 13 * Theme.dp;
+                        font-size: 13 * Theme.dp * Theme.font-scale;
                         horizontal-alignment: center;
                     }
                 }
@@ -1836,7 +1836,7 @@ export component FilesApp inherits Window {
                                     Text {
                                         text: d.title;
                                         color: Theme.text;
-                                        font-size: 15 * Theme.dp;
+                                        font-size: 15 * Theme.dp * Theme.font-scale;
                                         font-weight: 600;
                                         horizontal-stretch: 1;
                                     }
@@ -1844,7 +1844,7 @@ export component FilesApp inherits Window {
                                     Text {
                                         text: d.size;
                                         color: Theme.text-secondary;
-                                        font-size: 13.5 * Theme.dp;
+                                        font-size: 13.5 * Theme.dp * Theme.font-scale;
                                     }
                                 }
 
@@ -1863,7 +1863,7 @@ export component FilesApp inherits Window {
                                 Text {
                                     text: d.detail;
                                     color: Theme.text-dim;
-                                    font-size: 13 * Theme.dp;
+                                    font-size: 13 * Theme.dp * Theme.font-scale;
                                 }
                             }
                         }
@@ -1877,14 +1877,14 @@ export component FilesApp inherits Window {
                         Text {
                             text: root.can-free;
                             color: Theme.text;
-                            font-size: 22 * Theme.dp;
+                            font-size: 22 * Theme.dp * Theme.font-scale;
                             font-weight: 700;
                         }
 
                         Text {
                             text: root.updating != "" ? root.updating : "can be freed";
                             color: Theme.text-secondary;
-                            font-size: 14 * Theme.dp;
+                            font-size: 14 * Theme.dp * Theme.font-scale;
                             vertical-alignment: bottom;
                         }
                     }
@@ -1907,7 +1907,7 @@ export component FilesApp inherits Window {
                         height: 160 * Theme.dp;
                         text: "No favourites. Long-press a folder, then ⋮ › Add to Favourites.";
                         color: Theme.text-dim;
-                        font-size: 15 * Theme.dp;
+                        font-size: 15 * Theme.dp * Theme.font-scale;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         wrap: word-wrap;
@@ -2007,7 +2007,7 @@ export component FilesApp inherits Window {
                         Text {
                             text: root.search-info;
                             color: Theme.text-dim;
-                            font-size: 13 * Theme.dp;
+                            font-size: 13 * Theme.dp * Theme.font-scale;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -2056,7 +2056,7 @@ export component FilesApp inherits Window {
                         Text {
                             text: "This folder is empty";
                             color: Theme.text;
-                            font-size: 18 * Theme.dp;
+                            font-size: 18 * Theme.dp * Theme.font-scale;
                             font-weight: 600;
                             horizontal-alignment: center;
                         }
@@ -2064,7 +2064,7 @@ export component FilesApp inherits Window {
                         Text {
                             text: root.read-only ? "" : "Make a folder or a file here, or paste files you copied from another folder.";
                             color: Theme.text-secondary;
-                            font-size: 14 * Theme.dp;
+                            font-size: 14 * Theme.dp * Theme.font-scale;
                             horizontal-alignment: center;
                             wrap: word-wrap;
                         }
@@ -2148,7 +2148,7 @@ export component FilesApp inherits Window {
                         Text {
                             text: "Open the folder you want, then tap " + root.paste-action + ". Tabs and drives still work.";
                             color: Theme.text-dim;
-                            font-size: 13.5 * Theme.dp;
+                            font-size: 13.5 * Theme.dp * Theme.font-scale;
                             horizontal-alignment: center;
                             wrap: word-wrap;
                         }
@@ -2267,7 +2267,7 @@ export component FilesApp inherits Window {
                         x: 16 * Theme.dp;
                         text: root.text-info;
                         color: Theme.text-dim;
-                        font-size: 12.5 * Theme.dp;
+                        font-size: 12.5 * Theme.dp * Theme.font-scale;
                     }
                 }
                 if root.view == "edit" && root.kb-h > 0 && root.edit-kind == "table" && root.sel-r >= 0: CellBar {
@@ -2652,7 +2652,7 @@ export component FilesApp inherits Window {
                     Text {
                         text: root.job-text;
                         color: Theme.text;
-                        font-size: 14.5 * Theme.dp;
+                        font-size: 14.5 * Theme.dp * Theme.font-scale;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         overflow: elide;
@@ -2709,7 +2709,7 @@ export component FilesApp inherits Window {
                     Text {
                         text: root.paste-title;
                         color: Theme.text;
-                        font-size: 15 * Theme.dp;
+                        font-size: 15 * Theme.dp * Theme.font-scale;
                         font-weight: 600;
                         overflow: elide;
                     }
@@ -2718,7 +2718,7 @@ export component FilesApp inherits Window {
                         text: root.paste-from;
                         font-family: "DejaVu Sans";
                         color: Theme.text-dim;
-                        font-size: 12.5 * Theme.dp;
+                        font-size: 12.5 * Theme.dp * Theme.font-scale;
                         overflow: elide;
                     }
                 }
@@ -2895,7 +2895,7 @@ export component FilesApp inherits Window {
                     text: root.clash-title;
                     font-family: "DejaVu Sans";
                     color: Theme.text;
-                    font-size: 18 * Theme.dp;
+                    font-size: 18 * Theme.dp * Theme.font-scale;
                     font-weight: 600;
                     wrap: word-wrap;
                 }
@@ -2903,7 +2903,7 @@ export component FilesApp inherits Window {
                 Text {
                     text: root.clash-text;
                     color: Theme.text-secondary;
-                    font-size: 14.5 * Theme.dp;
+                    font-size: 14.5 * Theme.dp * Theme.font-scale;
                     wrap: word-wrap;
                 }
 
@@ -2926,7 +2926,7 @@ export component FilesApp inherits Window {
                     Text {
                         text: "Do this for all " + root.clash-count + " clashes";
                         color: Theme.text;
-                        font-size: 15 * Theme.dp;
+                        font-size: 15 * Theme.dp * Theme.font-scale;
                         vertical-alignment: center;
                     }
 
@@ -3007,7 +3007,7 @@ export component FilesApp inherits Window {
                         text: root.form-dir;
                         font-family: "DejaVu Sans Mono";
                         color: Theme.text;
-                        font-size: 15 * Theme.dp;
+                        font-size: 15 * Theme.dp * Theme.font-scale;
                         overflow: elide;
                     }
                 }
@@ -3045,7 +3045,7 @@ export component FilesApp inherits Window {
                 Text {
                     text: root.form == "rename" && root.name-suffix != "" ? "The extension stays " + root.name-suffix : "Up to 256 characters. Not allowed: \\ / : * ? \" < > |";
                     color: Theme.text-dim;
-                    font-size: 12.5 * Theme.dp;
+                    font-size: 12.5 * Theme.dp * Theme.font-scale;
                     wrap: word-wrap;
                 }
             }
@@ -3068,7 +3068,7 @@ export component FilesApp inherits Window {
                 Text {
                     text: "Code… asks for the extension (.rs, .py, .sh, .toml …) and opens the code editor.";
                     color: Theme.text-dim;
-                    font-size: 12.5 * Theme.dp;
+                    font-size: 12.5 * Theme.dp * Theme.font-scale;
                     wrap: word-wrap;
                 }
             }
@@ -3525,7 +3525,7 @@ export component FilesApp inherits Window {
                     text: root.details-item.name;
                     font-family: "DejaVu Sans";
                     color: Theme.text;
-                    font-size: 17 * Theme.dp;
+                    font-size: 17 * Theme.dp * Theme.font-scale;
                     font-weight: 600;
                     overflow: elide;
                 }
@@ -3533,7 +3533,7 @@ export component FilesApp inherits Window {
                 Text {
                     text: root.details-kind;
                     color: Theme.text-dim;
-                    font-size: 13.5 * Theme.dp;
+                    font-size: 13.5 * Theme.dp * Theme.font-scale;
                 }
             }
         }
