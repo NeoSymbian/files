@@ -10,7 +10,7 @@
 //! the call ends. The end of a track is the queue running empty once the decoder has nothing more.
 
 use crate::fa7::Open7;
-use crate::{FilesApp, State, View};
+use crate::{FilesApp, State};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -698,9 +698,7 @@ pub(crate) fn act(app: &App, ui: &FilesApp, st: &mut State, a: Act) {
 
 /// The worker's state on the page; the next track when one ends.
 pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
-    if st.view != View::Fa7 {
-        return;
-    }
+    // not tied to the view: the track plays on (and the next one starts) under another app's picker (FA9 M1b)
     let (Some(w), Some(p)) = (st.audio.w, st.audio.p.as_mut()) else {
         return;
     };

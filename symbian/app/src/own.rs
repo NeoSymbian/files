@@ -42,21 +42,25 @@ pub(crate) fn work(app: &App, st: &mut State, ticket: u32) {
             return;
         }
     };
-    let report = if w.work == wire::WORK_CLEAR {
+    let report = if w.work != wire::WORK_CLEAR {
+        measured(st, state::COMMITTED, 0, 0)
+    } else if w.scope == 0 || w.scope & !own::OFFERED != 0 {
+        // a scope Files doesn't clear: refused before anything is touched
+        measured(
+            st,
+            state::FAILED,
+            0,
+            neoui_proto::settings::kerr::NOT_SUPPORTED,
+        )
+    } else {
         let r = own::clear(&*st.fs, w.scope).map_err(|e| e.code());
         // what is in memory goes too (the index is the next walk's)
         crate::fa3::load(st);
         match r {
-            Ok(()) => measured(st, w.scope),
+            Ok(()) => measured(st, state::COMMITTED, w.scope, 0),
             // stopped at the first error: some of it may be gone
-            Err(e) => OwnerReport {
-                state: state::PARTIAL,
-                result: e,
-                ..measured(st, 0)
-            },
+            Err(e) => measured(st, state::PARTIAL, 0, e),
         }
-    } else {
-        measured(st, 0)
     };
     dprintln!(
         "files: work {} ({}) state {} result {}",
@@ -80,18 +84,20 @@ pub(crate) fn resend(app: &App, st: &mut State) {
     }
 }
 
-/// A committed report with what is there now (`committed` = the scope cleared, 0 for a measurement); a failed one
-/// when it can't be counted.
-fn measured(st: &State, committed: u32) -> OwnerReport {
-    let at = e32::time::utc_now().0;
+/// The report `state` (`committed` the scope cleared, `result` its code) with what is there now. A measurement that
+/// can't count fails; a clear that was done stays done, uncounted (coverage FAILED).
+fn measured(st: &State, job: u8, committed: u32, result: i32) -> OwnerReport {
+    let base = OwnerReport {
+        state: job,
+        committed_scope: committed,
+        result,
+        measured_utc: e32::time::utc_now().0,
+        version: String::from(concat!("files ", env!("CARGO_PKG_VERSION"))),
+        ..OwnerReport::default()
+    };
     match own::measure(&*st.fs) {
         Ok(u) => OwnerReport {
-            state: state::COMMITTED,
-            committed_scope: committed,
-            result: 0,
             coverage: coverage::COMPLETE,
-            measured_utc: at,
-            version: String::from(concat!("files ", env!("CARGO_PKG_VERSION"))),
             drives: alloc::vec![DriveUsage {
                 drive: 2, // C:
                 installed: None,
@@ -99,13 +105,17 @@ fn measured(st: &State, committed: u32) -> OwnerReport {
                 cache: Some(u.cache),
                 logs: Some(0),
             }],
+            ..base
         },
-        Err(e) => OwnerReport {
+        Err(e) if job == state::COMMITTED && committed == 0 => OwnerReport {
             state: state::FAILED,
             result: e.code(),
             coverage: coverage::FAILED,
-            measured_utc: at,
-            ..OwnerReport::default()
+            ..base
+        },
+        Err(_) => OwnerReport {
+            coverage: coverage::FAILED,
+            ..base
         },
     }
 }

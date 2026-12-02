@@ -360,6 +360,8 @@ fn run() -> Result<(), i32> {
     neoapp::font_scale!(ui, app);
     // (D4) Settings -> Apps -> Files measures and clears Files' own data through it
     own::register(&app);
+    // the shell keeps an ongoing card of a Files that died mid-job: a new process has no job
+    end_job_cards(&app);
     let actions: Rc<RefCell<VecDeque<Action>>> = Rc::default();
     bind(&ui, &actions);
     ui.show().map_err(|_| -2)?;
