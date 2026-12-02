@@ -2933,7 +2933,7 @@ version = "0.1.0"
 [[package]]
 name = "neoui-kit"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neoui?rev=4e50da2d464c4abf1cd5e6e42763671f05d0ad54#4e50da2d464c4abf1cd5e6e42763671f05d0ad54"
+source = "git+https://github.com/NeoSymbian/neoui?rev=747cd200e504baa0ba2be7981838786d069a990a#747cd200e504baa0ba2be7981838786d069a990a"
 dependencies = [
  "slint-build",
 ]

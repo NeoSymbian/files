@@ -547,6 +547,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -762,6 +768,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctutils"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f"
+dependencies = [
+ "cmov",
+]
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -828,6 +843,7 @@ checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "ctutils",
 ]
 
 [[package]]
@@ -924,7 +940,7 @@ dependencies = [
 [[package]]
 name = "e32"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/e32-rs?rev=8084b94f9e8264384113e7ea6fa52adf70944cc5#8084b94f9e8264384113e7ea6fa52adf70944cc5"
+source = "git+https://github.com/NeoSymbian/e32-rs?rev=f808b4399cb91724821bf89aad43eb31aa3b8111#f808b4399cb91724821bf89aad43eb31aa3b8111"
 dependencies = [
  "critical-section",
  "e32-sys",
@@ -934,7 +950,7 @@ dependencies = [
 [[package]]
 name = "e32-sys"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/e32-rs?rev=8084b94f9e8264384113e7ea6fa52adf70944cc5#8084b94f9e8264384113e7ea6fa52adf70944cc5"
+source = "git+https://github.com/NeoSymbian/e32-rs?rev=f808b4399cb91724821bf89aad43eb31aa3b8111#f808b4399cb91724821bf89aad43eb31aa3b8111"
 
 [[package]]
 name = "either"
@@ -1735,6 +1751,15 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "htmlparser"
@@ -2955,7 +2980,7 @@ version = "0.1.0"
 [[package]]
 name = "neoapp"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neoui?rev=4e50da2d464c4abf1cd5e6e42763671f05d0ad54#4e50da2d464c4abf1cd5e6e42763671f05d0ad54"
+source = "git+https://github.com/NeoSymbian/neoui?rev=747cd200e504baa0ba2be7981838786d069a990a#747cd200e504baa0ba2be7981838786d069a990a"
 dependencies = [
  "e32",
  "neoui-proto",
@@ -2965,7 +2990,7 @@ dependencies = [
 [[package]]
 name = "neoaudio"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neohw?rev=a11fa906f35bbd1dcec979495210dcdab3dc8651#a11fa906f35bbd1dcec979495210dcdab3dc8651"
+source = "git+https://github.com/NeoSymbian/neohw?rev=231a7a14967604bfa173ecbb72c25bb4f6cbd15b#231a7a14967604bfa173ecbb72c25bb4f6cbd15b"
 
 [[package]]
 name = "neofiles"
@@ -2996,7 +3021,7 @@ dependencies = [
 [[package]]
 name = "neoui-kit"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neoui?rev=4e50da2d464c4abf1cd5e6e42763671f05d0ad54#4e50da2d464c4abf1cd5e6e42763671f05d0ad54"
+source = "git+https://github.com/NeoSymbian/neoui?rev=747cd200e504baa0ba2be7981838786d069a990a#747cd200e504baa0ba2be7981838786d069a990a"
 dependencies = [
  "slint-build",
 ]
@@ -3004,7 +3029,12 @@ dependencies = [
 [[package]]
 name = "neoui-proto"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neoui?rev=4e50da2d464c4abf1cd5e6e42763671f05d0ad54#4e50da2d464c4abf1cd5e6e42763671f05d0ad54"
+source = "git+https://github.com/NeoSymbian/neoui?rev=747cd200e504baa0ba2be7981838786d069a990a#747cd200e504baa0ba2be7981838786d069a990a"
+dependencies = [
+ "hmac",
+ "pbkdf2",
+ "sha1",
+]
 
 [[package]]
 name = "nix"
@@ -3537,6 +3567,16 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
+name = "pbkdf2"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
+dependencies = [
+ "digest",
+ "hmac",
+]
 
 [[package]]
 name = "pem-rfc7468"
@@ -4174,6 +4214,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

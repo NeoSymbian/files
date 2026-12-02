@@ -312,7 +312,7 @@ pub(crate) fn back(app: &App, ui: &FilesApp, st: &mut State) {
     if crate::book::back(ui, st) || crate::pdf::back(ui, st) {
         return;
     }
-    crate::audio::close(st);
+    crate::audio::close(app, st);
     crate::video::close(app, ui, st);
     crate::doc::close_all(st);
     crate::pdf::clear(ui);
@@ -1252,7 +1252,7 @@ pub(crate) fn hex_because(app: &App, ui: &FilesApp, st: &mut State, why: &str) {
 /// The bytes (files2-view-unknown); `why` is the reason a viewer couldn't read the file ("" none: no viewer, or
 /// Show as hex…).
 fn hex(app: &App, ui: &FilesApp, st: &mut State, why: &str) {
-    crate::audio::close(st);
+    crate::audio::close(app, st);
     crate::video::close(app, ui, st);
     crate::doc::close_all(st);
     crate::pdf::clear(ui);

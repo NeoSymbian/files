@@ -22,6 +22,7 @@ mod fa7;
 mod fa8;
 mod image;
 mod job;
+mod own;
 mod pdf;
 mod pics;
 mod scan;
@@ -44,7 +45,8 @@ use files_core::{self as model, Item, Sort, SortKey};
 use files_ops::{Choice, Kind, trash};
 use fs_e32::E32Fs;
 use neo_fs::{Fs as _, Open};
-use neoapp::{App, AppEvent, Page, Query};
+use neoapp::activity::{self, Activity};
+use neoapp::{App, AppEvent, Page, Query, card};
 use neoui_proto::ipc as proto;
 use neoui_proto::page::Notification;
 use neoui_proto::settings::Value;
@@ -71,6 +73,8 @@ const JOB_POLL_US: i32 = 250_000;
 const NOTIFY_MS: u64 = 1_000;
 /// The shade entry of a running job.
 const JOB_NOTE: u32 = 1;
+/// (TP6) Its live activity in the island.
+const JOB_ACTIVITY: u8 = 0;
 /// Folders with more subfolders than this show "Folder" instead of counting each one's items.
 const COUNT_MAX: usize = 64;
 /// How often the picture worker is polled while it works.
@@ -341,12 +345,23 @@ struct State {
     /// FA12: the open clip and the player's worker
     video: Option<video::Video>,
     videow: Option<&'static video::Worker>,
+    /// D4: an owner report the shell hasn't taken yet.
+    unsent: Option<neoui_proto::settings_app::owner::Unsent>,
 }
 
 fn run() -> Result<(), i32> {
     let app = App::connect()?;
     let ui = FilesApp::new().map_err(|_| -2)?;
     ui.global::<Theme>().set_dp(app.dp);
+    // (D7) the text size from Settings, now and on each change
+    if let Err(e) = app.watch_font_scale() {
+        dprintln!("files: no font size watch ({})", e);
+    }
+    neoapp::font_scale!(ui, app);
+    // (D4) Settings -> Apps -> Files measures and clears Files' own data through it
+    own::register(&app);
+    // the shell keeps an ongoing card of a Files that died mid-job: a new process has no job
+    end_job_cards(&app);
     let actions: Rc<RefCell<VecDeque<Action>>> = Rc::default();
     bind(&ui, &actions);
     ui.show().map_err(|_| -2)?;
@@ -425,6 +440,7 @@ fn run() -> Result<(), i32> {
         pdfw: None,
         video: None,
         videow: None,
+        unsent: None,
     };
     load_settings(&app, &ui, &mut st);
     fa3::load(&mut st);
@@ -560,9 +576,8 @@ fn run() -> Result<(), i32> {
                     if st.view == View::Fa7 && pdf::touch(&app, &ui, &mut st, id, x, y, phase) => {}
                 _ => app.handle(&e),
             }
-            // the player: "Stops when you leave Files"
+            // a clip pauses when Files leaves the front (or the screen goes off); a track plays on (FA9 M1b)
             if let AppEvent::Visible(shown) = e {
-                audio::visible(&mut st, shown);
                 video::visible(&mut st, shown);
             }
             match e {
@@ -590,6 +605,17 @@ fn run() -> Result<(), i32> {
                     id: JOB_NOTE,
                     action: 1,
                 } => st.slot.cancel(),
+                // (TP6) the copy's activity: its Cancel
+                AppEvent::ActivityTap {
+                    id: JOB_ACTIVITY,
+                    i: 1,
+                } => st.slot.cancel(),
+                AppEvent::Settings { .. } => neoapp::font_scale!(ui, app),
+                AppEvent::OwnerWork { ticket } | AppEvent::ClearTicket { ticket } => {
+                    own::work(&app, &mut st, ticket)
+                }
+                // (TP3) the media session's buttons, or PAUSE when another player took over
+                AppEvent::Media { cmd, arg } => audio::command(&app, &ui, &mut st, cmd, arg),
                 _ => {}
             }
             loop {
@@ -621,7 +647,7 @@ fn run() -> Result<(), i32> {
         while !st.slot.idle() && time::millis() - start < 5_000 {
             time::sleep(50_000);
         }
-        let _ = app.cancel_notify(JOB_NOTE);
+        end_job_cards(&app);
     }
     dprintln!("files: quit");
     Ok(())
@@ -1883,7 +1909,7 @@ fn poll_job(app: &App, ui: &FilesApp, st: &mut State) {
         st.running = None;
         ui.set_job_text(SharedString::new());
         ui.set_clash_open(false);
-        let _ = app.cancel_notify(JOB_NOTE);
+        end_job_cards(app);
         if let Some(a) = arc {
             if matches!(
                 a,
@@ -2046,13 +2072,42 @@ fn poll_job(app: &App, ui: &FilesApp, st: &mut State) {
                 neoui_proto::page::TEXT_MAX,
             ),
             actions: alloc::vec!["Cancel".into()],
+            action_kinds: alloc::vec![card::action::DANGER],
             progress: Some(pct),
+            // (TP2c) the Progress style, in Live, updated without a sound or a banner
+            style: card::style::PROGRESS,
+            flags: card::NOTIFY_ONGOING | card::NOTIFY_SILENT_UPDATE,
             ..Notification::default()
         };
         if let Err(e) = app.notify(&n) {
             dprintln!("files: notify {}", e);
         }
+        // (TP6) the island: a ring, at most one update a second; its Cancel comes back as ActivityTap 1
+        let a = Activity {
+            id: JOB_ACTIVITY,
+            kind: activity::kind::PROGRESS,
+            title: cut(n.title.trim_start_matches("Files · "), activity::TITLE_MAX),
+            text: cut(
+                arc_text.as_deref().unwrap_or(p.current.as_str()),
+                activity::TEXT_MAX,
+            ),
+            trail: activity::Trail::Ring {
+                value: u16::from(pct),
+                max: 100,
+            },
+            buttons: alloc::vec!["Cancel".into()],
+            ..Activity::default()
+        };
+        if let Err(e) = app.activity(&a) {
+            dprintln!("files: activity {}", e);
+        }
     }
+}
+
+/// A job ended (or Files quits with one): its card and its activity go.
+fn end_job_cards(app: &App) {
+    let _ = app.cancel_notify(JOB_NOTE);
+    let _ = app.end_activity(JOB_ACTIVITY);
 }
 
 // ── listing ──────────────────────────────────────────────────────────────────────────────────────────────────────

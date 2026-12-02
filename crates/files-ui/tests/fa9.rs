@@ -7,12 +7,10 @@ use files_ui::audio;
 use files_ui::image::slint_image;
 use neo_format_image::svg::render;
 
-const FOOTER: &str = "Stops when you leave Files.";
-
 fn track(ui: &files_ui::FilesApp, title: &str, sub: &str, at: u64, len: u64, meta: &str) {
     ui.set_view("audio".into());
     ui.set_fa7_menu(strings(&["Show as hex…", "Open with…", "Details"]));
-    ui.set_fa7_footer(FOOTER.into());
+    ui.set_fa7_footer(audio::FOOTER.into());
     ui.set_audio_title(title.into());
     ui.set_audio_sub(sub.into());
     ui.set_audio_pos(at as f32 / len as f32);
