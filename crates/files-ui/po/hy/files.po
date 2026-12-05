@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Files' own strings (none translated yet); bundled after neoui's po/hy/neoui.po by build.rs.
+msgid ""
+msgstr ""
+"Language: hy\n"
+"Content-Type: text/plain; charset=UTF-8\n"

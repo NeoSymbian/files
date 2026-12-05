@@ -107,6 +107,7 @@ fn main() {
     rs.push_str("];\n");
     std::fs::write(out.join("advances.rs"), rs).unwrap();
 
-    neoui_kit::compile_with("ui/files.slint", &[("files-gen", out)]);
+    // the kit's translations (hy, ru) bundled; po/ holds Files' own (none yet)
+    neoui_kit::compile_po("ui/files.slint", &[("files-gen", out)], &["po".into()]);
     println!("cargo:rerun-if-changed=ui/fonts");
 }
