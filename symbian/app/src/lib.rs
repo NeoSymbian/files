@@ -358,6 +358,10 @@ fn run() -> Result<(), i32> {
         dprintln!("files: no font size watch ({})", e);
     }
     neoapp::font_scale!(ui, app);
+    // (O2) the kit's strings in the language from Settings, now and on each change
+    if let Err(e) = app.watch_language() {
+        dprintln!("files: no language watch ({})", e);
+    }
     // (D4) Settings -> Apps -> Files measures and clears Files' own data through it
     own::register(&app);
     // the shell keeps an ongoing card of a Files that died mid-job: a new process has no job
@@ -610,7 +614,10 @@ fn run() -> Result<(), i32> {
                     id: JOB_ACTIVITY,
                     i: 1,
                 } => st.slot.cancel(),
-                AppEvent::Settings { .. } => neoapp::font_scale!(ui, app),
+                AppEvent::Settings { .. } => {
+                    neoapp::font_scale!(ui, app);
+                    app.language();
+                }
                 AppEvent::OwnerWork { ticket } | AppEvent::ClearTicket { ticket } => {
                     own::work(&app, &mut st, ticket)
                 }

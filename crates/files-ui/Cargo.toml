@@ -36,3 +36,5 @@ ttf-parser = "0.25"
 
 [dev-dependencies]
 png = { workspace = true }
+# po::check: the app's translations against its @tr strings
+neoui-kit = { workspace = true }
