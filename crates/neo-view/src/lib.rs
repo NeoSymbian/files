@@ -236,6 +236,12 @@ pub fn family_of(name: &str) -> Family {
     type_of(name).map_or(Family::Other, |t| t.family)
 }
 
+/// Whether Files has a viewer for `name` (a type it knows, whose decoder exists): another app opening Files on it
+/// shows the viewer, else the file's folder with it selected (browser WB10k: the downloads' Open).
+pub fn has_viewer(name: &str) -> bool {
+    type_of(name).is_some_and(|t| !t.needs_decoder)
+}
+
 /// The badge's letters: the file's own extension in capitals, at most 4 (an unknown one too: BIN, EXE, DAT);
 /// "FILE" without one.
 pub fn badge(name: &str) -> String {
@@ -281,6 +287,25 @@ mod tests {
         assert_eq!(family_of("README"), Family::Other);
         assert!(type_of("clip.mkv").unwrap().needs_decoder);
         assert_eq!(Family::Pdf.colour(), 0xe5484d);
+    }
+
+    #[test]
+    fn viewers() {
+        for n in [
+            "a.pdf", "b.JPG", "c.mp4", "d.mp3", "e.zip", "f.tar", "g.txt", "h.epub", "i.vcf",
+        ] {
+            assert!(has_viewer(n), "{n}");
+        }
+        for n in [
+            "clip.mkv",
+            "slides.pptx",
+            "x.7z",
+            "setup.exe",
+            "README",
+            ".trash",
+        ] {
+            assert!(!has_viewer(n), "{n}");
+        }
     }
 
     #[test]
