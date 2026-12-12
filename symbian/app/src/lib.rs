@@ -27,6 +27,7 @@ mod pdf;
 mod pics;
 mod scan;
 mod sheet;
+mod venus;
 mod video;
 
 use alloc::collections::VecDeque;

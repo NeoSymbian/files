@@ -30,6 +30,7 @@ neo-format-inspect.workspace = true
 neo-format-media.workspace = true
 neo-format-document.workspace = true
 neoaudio.workspace = true
+neovideo.workspace = true
 # NEOCONT's book format and import rule (Apache): the cards Contacts has are marked before Add to Contacts
 contacts.workspace = true
 fs-e32.workspace = true
