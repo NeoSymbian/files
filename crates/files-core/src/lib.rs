@@ -361,6 +361,21 @@ pub fn error_text(code: i32) -> String {
     String::from(s)
 }
 
+/// The file picker's `OPEN` argument (`files::PICK`): the filter, then optionally a line with the folder it starts
+/// in (browser WB10k: the upload picker starts where downloads go). The folder comes back ending with `\`.
+pub fn pick_arg(arg: &str) -> (&str, Option<String>) {
+    let (filter, start) = arg.split_once('\n').unwrap_or((arg, ""));
+    let start = start.trim();
+    let start = (!start.is_empty()).then(|| {
+        let mut d = String::from(start);
+        if !d.ends_with('\\') {
+            d.push('\\');
+        }
+        d
+    });
+    (filter, start)
+}
+
 /// The names in `items`, for tests and logs.
 pub fn names(items: &[Item]) -> Vec<&str> {
     items.iter().map(|i| i.name.as_str()).collect()
@@ -371,6 +386,21 @@ mod tests {
     use super::*;
     use alloc::string::ToString;
     use alloc::vec;
+
+    #[test]
+    fn pick_args() {
+        assert_eq!(pick_arg(""), ("", None));
+        assert_eq!(pick_arg("image"), ("image", None));
+        assert_eq!(
+            pick_arg("image\nE:\\Downloads"),
+            ("image", Some("E:\\Downloads\\".to_string()))
+        );
+        assert_eq!(
+            pick_arg("\nC:\\Data\\Downloads\\"),
+            ("", Some("C:\\Data\\Downloads\\".to_string()))
+        );
+        assert_eq!(pick_arg("txt,md\n "), ("txt,md", None));
+    }
 
     fn item(name: &str, is_dir: bool) -> Item {
         Item {

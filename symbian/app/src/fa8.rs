@@ -299,12 +299,17 @@ pub(crate) fn restore_clip(app: &App, ui: &FilesApp, st: &mut State) {
 
 // ── Files as the file picker ─────────────────────────────────────────────────────────────────────────────────────
 
-/// Another app opened Files on `page` (`AppEvent::Open`): pick a file, or save one.
+/// Another app opened Files on `page` (`AppEvent::Open`): pick a file, save one, or show the file it sent
+/// (`OPEN_FILE` on page 0: a browser download's Open).
 pub(crate) fn opened(app: &App, ui: &FilesApp, st: &mut State, page: u16) {
     let arg = app.arg().unwrap_or_default();
     dprintln!("files: opened on page {} {:?}", page, arg);
     match page {
-        files::PICK => archive::open_picker(app, ui, st, Purpose::PickFile(arg), START.into()),
+        files::PICK => {
+            let (filter, start) = files_core::pick_arg(&arg);
+            let start = start.unwrap_or_else(|| START.into());
+            archive::open_picker(app, ui, st, Purpose::PickFile(filter.into()), start)
+        }
         files::SAVE => {
             let name = if arg.is_empty() {
                 "New file.txt".to_string()
@@ -313,7 +318,29 @@ pub(crate) fn opened(app: &App, ui: &FilesApp, st: &mut State, page: u16) {
             };
             archive::open_picker(app, ui, st, Purpose::SaveAs(name, true), START.into());
         }
-        _ => {}
+        _ => {
+            if let Some(f) = app.arg_file() {
+                match f.file().full_name() {
+                    Ok(p) => show_sent(app, ui, st, &p),
+                    Err(e) => toast(app, "", e),
+                }
+            }
+        }
+    }
+}
+
+/// A file another app sent: its viewer when Files has one, else its folder with it selected.
+fn show_sent(app: &App, ui: &FilesApp, st: &mut State, p: &str) {
+    let name = path::name_of(p);
+    dprintln!("files: shows {}", p);
+    if neo_view::has_viewer(name) || is_text(name) || crate::video::is_video(name) {
+        return crate::open_path(app, ui, st, p);
+    }
+    let Some(dir) = path::parent(p) else { return };
+    crate::open_dir(app, ui, st, dir);
+    if let Some(i) = st.items.iter().position(|i| i.name == name) {
+        st.checked[i] = true;
+        crate::show_rows(ui, st);
     }
 }
 
