@@ -6,6 +6,12 @@
 use super::video::Frame;
 use alloc::vec::Vec;
 
+#[cfg(all(
+    any(target_arch = "arm", target_arch = "aarch64"),
+    target_feature = "neon"
+))]
+mod neon;
+
 /// How the picture is turned on its way to the screen, clockwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Turn {
@@ -99,15 +105,51 @@ impl Colour {
     }
 }
 
+/// The turned path's bands: BAND screen rows, BAND source columns.
+const BAND: usize = 32;
+
+/// The band's first step: every source row blended along x once, at the band's columns (`BAND` u16s a row of `hb`).
+fn luma_band(f: &Frame, band: &[Tap], hb: &mut [u16]) {
+    for r in 0..f.height as usize {
+        let src = &f.y[r * f.y_stride..];
+        for (hv, tx) in hb[r * BAND..r * BAND + band.len()].iter_mut().zip(band) {
+            // at most 255 x 256: fits
+            *hv = (u32::from(src[tx.i0 as usize]) * (256 - tx.w)
+                + u32::from(src[tx.i1 as usize]) * tx.w) as u16;
+        }
+    }
+}
+
+/// The band's chroma columns, nearest, of each of `ch` chroma rows.
+fn chroma_band(f: &Frame, band: &[Tap], ch: usize, cw: usize, ub: &mut [u8], vb: &mut [u8]) {
+    for r in 0..ch {
+        for (k, tx) in band.iter().enumerate() {
+            let x = (tx.i0 as usize / 2).min(cw - 1);
+            ub[r * BAND + k] = f.u[r * f.uv_stride + x];
+            vb[r * BAND + k] = f.v[r * f.uv_stride + x];
+        }
+    }
+}
+
 /// A pixel `draw` can write: XRGB8888 (`u32`, the app's surface) or packed RGB (`[u8; 3]`, a Slint image's bytes).
 pub trait Px: Copy {
     fn from_xrgb(v: u32) -> Self;
+
+    /// `dst` as XRGB8888 words if that is what these pixels are: the NEON path writes only those.
+    fn xrgb(dst: &mut [Self]) -> Option<&mut [u32]> {
+        let _ = dst;
+        None
+    }
 }
 
 impl Px for u32 {
     #[inline(always)]
     fn from_xrgb(v: u32) -> Self {
         v
+    }
+
+    fn xrgb(dst: &mut [u32]) -> Option<&mut [u32]> {
+        Some(dst)
     }
 }
 
@@ -133,6 +175,21 @@ pub fn draw_rows<P: Px>(
     w: u32,
     h: u32,
     part: core::ops::Range<u32>,
+) {
+    draw_rows_with(f, turn, dst, stride, w, h, part, true);
+}
+
+/// [`draw_rows`]; `simd` false keeps the turned path off NEON (WB10g), for the tests.
+#[allow(clippy::too_many_arguments)]
+fn draw_rows_with<P: Px>(
+    f: &Frame,
+    turn: Turn,
+    dst: &mut [P],
+    stride: usize,
+    w: u32,
+    h: u32,
+    part: core::ops::Range<u32>,
+    simd: bool,
 ) {
     let part = part.start.min(h) as usize..part.end.min(h) as usize;
     if w == 0 || part.is_empty() || f.width == 0 || f.height == 0 {
@@ -185,29 +242,29 @@ pub fn draw_rows<P: Px>(
             // band's columns; each screen column is then a vertical blend of two of those, BAND pixels side by side,
             // which the compiler vectorizes. The same sums as `luma`, so the same bytes. Gathering four samples per
             // pixel took 37 ms for 1080x1920 on an A75 (Pixel, 2026-11-26).
-            const BAND: usize = 32;
             let fh = f.height as usize;
             let mut hb = alloc::vec![0u16; fh * BAND];
             let (mut ub, mut vb) = (alloc::vec![0u8; ch * BAND], alloc::vec![0u8; ch * BAND]);
             let mut out = [0u32; BAND];
             for (b, band) in rows[part].chunks(BAND).enumerate() {
                 let n = band.len();
-                for r in 0..fh {
-                    let src = &f.y[r * ys..];
-                    for (hv, tx) in hb[r * BAND..r * BAND + n].iter_mut().zip(band) {
-                        // at most 255 x 256: fits
-                        *hv = (u32::from(src[tx.i0 as usize]) * (256 - tx.w)
-                            + u32::from(src[tx.i1 as usize]) * tx.w)
-                            as u16;
+                // WB10g: the same three steps in NEON, the same bytes; columns 4 at a time, 16-byte row stores
+                #[cfg(all(
+                    any(target_arch = "arm", target_arch = "aarch64"),
+                    target_feature = "neon"
+                ))]
+                if simd && let Some(d) = P::xrgb(&mut dst[b * BAND * stride..]) {
+                    if !neon::luma_band(&f.y, ys, fh, f.width as usize, band, &mut hb) {
+                        luma_band(f, band, &mut hb);
                     }
-                }
-                for r in 0..ch {
-                    for (k, tx) in band.iter().enumerate() {
-                        let x = (tx.i0 as usize / 2).min(cw - 1);
-                        ub[r * BAND + k] = f.u[r * us + x];
-                        vb[r * BAND + k] = f.v[r * vs + x];
+                    if !neon::chroma_band(&f.u, &f.v, us, ch, cw, band, &mut ub, &mut vb) {
+                        chroma_band(f, band, ch, cw, &mut ub, &mut vb);
                     }
+                    neon::columns(&hb, &ub, &vb, &ys_, ch, n, &c, d, stride);
+                    continue;
                 }
+                luma_band(f, band, &mut hb);
+                chroma_band(f, band, ch, cw, &mut ub, &mut vb);
                 for (dx, ty) in ys_.iter().enumerate() {
                     let t0 = &hb[ty.i0 as usize * BAND..][..n];
                     let t1 = &hb[ty.i1 as usize * BAND..][..n];
@@ -462,6 +519,72 @@ mod tests {
                 draw_rows(&f, t, bottom, stride, w, h, k..h);
                 assert!(parts == whole, "{t:?} split at {k}");
             }
+        }
+    }
+
+    fn random(pw: u32, ph: u32, seed: u32) -> Frame {
+        let mut seed = seed;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        let (cw, ch) = (pw.div_ceil(2), ph.div_ceil(2));
+        Frame {
+            width: pw,
+            height: ph,
+            y: (0..(pw + 7) * ph).map(|_| rnd()).collect(),
+            u: (0..(cw + 3) * ch).map(|_| rnd()).collect(),
+            v: (0..(cw + 3) * ch).map(|_| rnd()).collect(),
+            y_stride: pw as usize + 7,
+            uv_stride: cw as usize + 3,
+            pts_us: 0,
+        }
+    }
+
+    /// WB10g: the NEON path (where it builds) gives the scalar code's bytes: random pictures scaled up (the windowed
+    /// gathers) and down (the scalar gathers), every turn, bands and column groups cut short, drawn whole and in parts.
+    #[test]
+    fn neon_same_bytes_as_scalar() {
+        for (pw, ph, w, h) in [
+            (1280, 720, 1080, 1920),
+            (320, 180, 270, 480),
+            (321, 181, 183, 317),
+            (64, 36, 50, 90),
+            (200, 120, 37, 61),
+            (31, 17, 9, 70),
+        ] {
+            let f = random(pw, ph, pw ^ h);
+            for t in [Turn::None, Turn::Quarter, Turn::Half, Turn::ThreeQuarters] {
+                let stride = w as usize + 3;
+                let (mut got, mut want) = (
+                    vec![0u32; stride * h as usize],
+                    vec![0u32; stride * h as usize],
+                );
+                draw_rows_with(&f, t, &mut want, stride, w, h, 0..h, false);
+                draw_rows_with(&f, t, &mut got, stride, w, h, 0..h, true);
+                assert!(got == want, "{pw}x{ph} -> {w}x{h} {t:?}");
+                let k = h / 3;
+                let (top, bottom) = got.split_at_mut(k as usize * stride);
+                draw_rows_with(&f, t, top, stride, w, h, 0..k, true);
+                draw_rows_with(&f, t, bottom, stride, w, h, k..h, true);
+                assert!(got == want, "{pw}x{ph} -> {w}x{h} {t:?} split at {k}");
+            }
+        }
+    }
+
+    /// 720p into the Pixel's full screen, turned (`cargo test --release -p neo-format-media -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn bench_720p_full_screen() {
+        extern crate std;
+        let f = random(1280, 720, 1);
+        let mut px = vec![0u32; 1080 * 1920];
+        for simd in [false, true] {
+            let t0 = std::time::Instant::now();
+            for _ in 0..50 {
+                draw_rows_with(&f, Turn::Quarter, &mut px, 1080, 1080, 1920, 0..1920, simd);
+            }
+            std::println!("simd {simd}: {:?} a picture", t0.elapsed() / 50);
         }
     }
 

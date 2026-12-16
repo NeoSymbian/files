@@ -28,6 +28,8 @@ fs-e32 = { path = "fs-e32" }
 # NeoSymbian/neohw: the NeoAudio contract (AUDIOD.EXE plays the player's PCM; Apache-2.0), at neoui's pin
 neoaudio = { git = "https://github.com/NeoSymbian/neohw", rev = "231a7a14967604bfa173ecbb72c25bb4f6cbd15b" }
 files-ui = { path = "../crates/files-ui" }
+# NeoSymbian/neohw: NeoVideo, the hardware video decoder's contract (VENUSD.EXE on Venus, VN6; Apache-2.0)
+neovideo = { git = "https://github.com/NeoSymbian/neohw", rev = "ee4d38fc8e9a6a60dd789d029f4be0f430f36d12" }
 
 [profile.release]
 panic = "abort"

@@ -5,6 +5,8 @@
 //!
 //! A broken file gives an [`Error`], never a panic.
 #![no_std]
+// WB10g: the YUV converter's NEON on the phone (AArch32 NEON intrinsics are nightly-only; the phone builds use nightly)
+#![cfg_attr(target_arch = "arm", feature(stdarch_arm_neon_intrinsics))]
 
 extern crate alloc;
 
