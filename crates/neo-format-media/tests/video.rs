@@ -223,6 +223,24 @@ fn vp9_and_opus_in_webm() {
 }
 
 #[test]
+fn surround_opus_is_mixed_to_stereo() {
+    // WB10g: Commons' WebM transcodes carry 5.1 Opus (mapping family 1); the tone is on front left only
+    let (rate, channels, s) = sound(&data("opus51.webm"));
+    assert_eq!((rate, channels), (48_000, 2));
+    is_the_tone("opus51.webm", rate, channels, &s);
+    let rms = |c: usize| {
+        let x: Vec<f64> = s.iter().skip(c).step_by(2).map(|&x| f64::from(x)).collect();
+        (x.iter().map(|x| x * x).sum::<f64>() / x.len() as f64).sqrt()
+    };
+    assert!(
+        rms(1) < rms(0) / 20.0,
+        "right {} vs left {}",
+        rms(1),
+        rms(0)
+    );
+}
+
+#[test]
 fn seeking_in_webm() {
     for name in ["vp8-vorbis.webm", "h264-aac.mkv"] {
         let file = data(name);
@@ -286,6 +304,7 @@ fn broken_files_never_panic() {
         "h264-baseline.3gp",
         "vp8-vorbis.webm",
         "vp9-opus.webm",
+        "opus51.webm",
         "h263.3gp",
     ] {
         let good = data(name);

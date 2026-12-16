@@ -19,6 +19,9 @@ ff -f lavfi -i "$V" -f lavfi -i "$A" -c:v libx264 -profile:v baseline -g 25 -pix
 # WebM: VP8 with Vorbis, VP9 with Opus
 ff -f lavfi -i "$V" -f lavfi -i "$A" -c:v libvpx -b:v 400k -g 12 -c:a vorbis -strict -2 -ac 2 vp8-vorbis.webm
 ff -f lavfi -i "$V" -f lavfi -i "$A" -c:v libvpx-vp9 -b:v 300k -g 12 -c:a libopus -b:a 64k vp9-opus.webm
+# 5.1 Opus (mapping family 1, four elementary streams, as Commons' transcodes), the tone on front left only
+ff -f lavfi -i "$V" -f lavfi -i "$A" -c:v libvpx-vp9 -b:v 100k -g 12 -af "pan=5.1|FL=c0" -c:a libopus -b:a 128k \
+	opus51.webm
 # what Files names but doesn't play: H.263 in 3GP
 ff -f lavfi -i "testsrc2=s=176x144:rate=15:duration=1" -c:v h263 h263.3gp
 for f in h264-aac.mp4 h264-aac.mkv h264-baseline.3gp vp8-vorbis.webm vp9-opus.webm; do
