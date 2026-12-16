@@ -246,6 +246,7 @@ fn draw_rows_with<P: Px>(
             let mut hb = alloc::vec![0u16; fh * BAND];
             let (mut ub, mut vb) = (alloc::vec![0u8; ch * BAND], alloc::vec![0u8; ch * BAND]);
             let mut out = [0u32; BAND];
+            let _ = simd; // read only by the NEON path below: unused on other hosts (x86 CI)
             for (b, band) in rows[part].chunks(BAND).enumerate() {
                 let n = band.len();
                 // WB10g: the same three steps in NEON, the same bytes; columns 4 at a time, 16-byte row stores
