@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# NeoStore system packages (docs apps/store-system-apps.md, NS18): one table per exes.txt npk= key. build's
+# tools/npk_stamp.py adds code (HEAD's commit time) and the build number (commit count) for rust/npk.toml.
+
+[files]
+version = "0.1"
+name = "Files"
+caption = "Files, photos, music, videos and documents"
+group = "Apps"
