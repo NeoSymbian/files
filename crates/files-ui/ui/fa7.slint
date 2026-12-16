@@ -1306,8 +1306,8 @@ export component CertView inherits Rectangle {
     }
 }
 
-// files2-view-app: the package's tile, name, vendor; where it installs, its details and capabilities; Install
-// (disabled)
+// files2-view-app: the package's tile, name, vendor; where it installs, its details and capabilities; Install (a SIS:
+// NeoStore's install page, NS17)
 export component AppView inherits Rectangle {
     in property <string> title;
     in property <string> vendor;
@@ -1318,7 +1318,9 @@ export component AppView inherits Rectangle {
     in property <string> caps-title;
     in property <[Detail]> caps;
     in property <string> note;
+    in property <bool> can-install;
     callback cancel();
+    callback install();
     background: Theme.bg;
     VerticalLayout {
         NeoList {
@@ -1440,9 +1442,12 @@ export component AppView inherits Rectangle {
             Button {
                 width: 200 * Theme.dp;
                 text: "Install";
-                enabled: false;
+                enabled: root.can-install;
                 icon: @image-url("icons/install.svg");
                 has-icon: true;
+                clicked => {
+                    root.install();
+                }
             }
         }
     }
