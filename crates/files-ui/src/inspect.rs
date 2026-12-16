@@ -342,7 +342,7 @@ pub fn sis_screen(p: &Package, size: u64, kind: &str, now: i64) -> AppScreen {
             },
             files_core::size_text(size)
         ),
-        info_title: "Installs to Old apps".into(),
+        info_title: "Installs to Classic apps".into(),
         info_text: "Runs in the S60 compatibility layer".into(),
         groups: vec![InfoGroup {
             title: "DETAILS".into(),
