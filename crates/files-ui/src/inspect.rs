@@ -361,7 +361,7 @@ pub fn sis_screen(p: &Package, size: u64, kind: &str, now: i64) -> AppScreen {
                 mono: false,
             })
             .collect(),
-        note: String::from("Installing packages comes with the on-phone installer (NEOINST)."),
+        note: String::from("Installs through NeoStore"),
     }
 }
 

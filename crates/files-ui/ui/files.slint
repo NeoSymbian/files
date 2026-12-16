@@ -780,6 +780,8 @@ export component FilesApp inherits Window {
     in property <string> app-caps-title;
     in property <[Detail]> app-caps;
     in property <string> app-note;
+    // a package Files can hand to NeoStore's install page (a SIS; not a Java app)
+    in property <bool> app-can-install;
     in property <string> hex-badge;
     in property <color> hex-colour;
     in property <string> hex-meta;
@@ -961,6 +963,7 @@ export component FilesApp inherits Window {
     callback vcf-add();
     callback ics-add();
     callback pim-cancel();
+    callback app-install();
     callback pim-save();
     callback label-tap(bool, int);
     callback label-chosen(int);
@@ -2356,8 +2359,12 @@ export component FilesApp inherits Window {
                 caps-title: root.app-caps-title;
                 caps: root.app-caps;
                 note: root.app-note;
+                can-install: root.app-can-install;
                 cancel => {
                     root.up();
+                }
+                install => {
+                    root.app-install();
                 }
             }
             if root.view == "audio": AudioView {

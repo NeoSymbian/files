@@ -154,6 +154,7 @@ fn inspector_boards(s: &Shot) {
     ui.set_app_caps_title(a.caps_title.as_str().into());
     ui.set_app_caps(model_of(a.caps));
     ui.set_app_note(a.note.as_str().into());
+    ui.set_app_can_install(true);
     s.shoot("files2-view-app");
 
     // files2-view-unknown: an ARM ELF header
