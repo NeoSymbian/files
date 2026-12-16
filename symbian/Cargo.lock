@@ -3015,6 +3015,7 @@ dependencies = [
  "neoapp",
  "neoaudio",
  "neoui-proto",
+ "neovideo",
  "slint",
 ]
 
@@ -3035,6 +3036,11 @@ dependencies = [
  "pbkdf2",
  "sha1",
 ]
+
+[[package]]
+name = "neovideo"
+version = "0.1.0"
+source = "git+https://github.com/NeoSymbian/neohw?rev=ee4d38fc8e9a6a60dd789d029f4be0f430f36d12#ee4d38fc8e9a6a60dd789d029f4be0f430f36d12"
 
 [[package]]
 name = "nix"

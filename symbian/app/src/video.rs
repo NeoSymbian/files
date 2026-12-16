@@ -635,7 +635,7 @@ impl Worker {
             )));
             return None;
         }
-        let vdec = match video::decoder(t) {
+        let vdec = match crate::venus::decoder(t) {
             Ok(d) => d,
             Err(_) => {
                 answer(Err(format!("Its {} couldn't be read.", t.codec.name())));
