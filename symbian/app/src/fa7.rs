@@ -50,6 +50,7 @@ pub(crate) enum Act {
     FontTab(usize),
     HexScrolled(usize),
     HexAsText,
+    Install,
 }
 
 /// NEOCONT and its IMPORT page (phone-core `page::number::contacts::IMPORT`): the arg is a .vcf path.
@@ -63,6 +64,10 @@ const ADD: &str = "C:\\private\\e0006001\\open\\add.vcf";
 const CALENDAR: &str = "calendar";
 const CALENDAR_IMPORT: u16 = 6;
 const ADD_ICS: &str = "C:\\private\\e0006001\\open\\add.ics";
+/// NEOSTORE and its INSTALL page (the arg is the package's path): neoui-proto `open::store::{KEY, INSTALL}` (NS17),
+/// written out because Files pins a neoui older than it.
+const STORE: &str = "store";
+const STORE_INSTALL: u16 = 1;
 /// The largest file each viewer reads whole.
 const CARDS_MAX: u64 = 16 << 20;
 const FONT_MAX: u64 = 32 << 20;
@@ -157,6 +162,8 @@ pub(crate) fn bind(
     ui.on_ics_add(move || p(Act::IcsAdd));
     let p = push(q);
     ui.on_pim_cancel(move || p(Act::Cancel));
+    let p = push(q);
+    ui.on_app_install(move || p(Act::Install));
     let p = push(q);
     ui.on_pim_save(move || p(Act::Save));
     let p = push(q);
@@ -369,6 +376,7 @@ pub(crate) fn act(app: &App, ui: &FilesApp, st: &mut State, a: Act) {
         Act::VcfOpen(i) => edit_card(ui, st, i),
         Act::VcfAdd => add(app, ui, st),
         Act::IcsAdd => add_to_calendar(app, st),
+        Act::Install => install(app, st),
         Act::Cancel => cancel(app, ui, st),
         Act::Save => save(app, ui, st),
         Act::LabelTap(email, i) => label_tap(ui, st, email, i),
@@ -604,6 +612,20 @@ fn add_to_calendar(app: &App, st: &mut State) {
     match app.open(CALENDAR, CALENDAR_IMPORT, ADD_ICS) {
         Ok(()) => dprintln!("files: add to calendar {}", ADD_ICS),
         Err(e) => note_with(app, &format!("Calendar didn't open ({e})"), ""),
+    }
+}
+
+/// The package viewer's Install: NEOSTORE's install sheet takes it from here (NS17: every install goes through it).
+fn install(app: &App, st: &State) {
+    let Some(o) = st.fa7.as_ref() else { return };
+    let r = if o.path.len() > neoui_proto::ipc::ARG_MAX {
+        Err(e32::sys::err::KERR_BAD_NAME)
+    } else {
+        app.open(STORE, STORE_INSTALL, &o.path)
+    };
+    match r {
+        Ok(()) => dprintln!("files: install {}", o.path),
+        Err(e) => toast(app, "NeoStore didn't open", e),
     }
 }
 
@@ -1235,6 +1257,7 @@ fn package(ui: &FilesApp, st: &State, o: &mut Open7, ext: &str) -> Result<&'stat
     ui.set_app_caps_title(a.caps_title.as_str().into());
     ui.set_app_caps(model(a.caps));
     ui.set_app_note(a.note.as_str().into());
+    ui.set_app_can_install(matches!(ext, "sis" | "sisx"));
     o.kind = Kind::Fixed;
     Ok("app")
 }

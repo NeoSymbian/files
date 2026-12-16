@@ -342,7 +342,7 @@ pub fn sis_screen(p: &Package, size: u64, kind: &str, now: i64) -> AppScreen {
             },
             files_core::size_text(size)
         ),
-        info_title: "Installs to Old apps".into(),
+        info_title: "Installs to Classic apps".into(),
         info_text: "Runs in the S60 compatibility layer".into(),
         groups: vec![InfoGroup {
             title: "DETAILS".into(),
@@ -361,7 +361,7 @@ pub fn sis_screen(p: &Package, size: u64, kind: &str, now: i64) -> AppScreen {
                 mono: false,
             })
             .collect(),
-        note: String::from("Installing packages comes with the on-phone installer (NEOINST)."),
+        note: String::from("Installs through NeoStore"),
     }
 }
 
