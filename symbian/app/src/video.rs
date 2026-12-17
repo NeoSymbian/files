@@ -60,9 +60,6 @@ const IDLE_US: i32 = 10_000;
 pub const POLL_US: i32 = 250_000;
 /// The largest picture played (level 4.1).
 const MAX_PIXELS: u32 = 1920 * 1088;
-/// The largest picture the 64 MB heap holds with the queue and the decoder's references: 1080p ran the worker out of
-/// memory (Pixel, 2026-11-26). shortcut: raise to MAX_PIXELS when e32-rs#17 (heap 256 MB) is in Files' e32 pin.
-const HEAP_PIXELS: u32 = 1280 * 736;
 const PLACES: &str = "C:\\private\\e0006001\\videos.dat";
 const PLACES_MAX: usize = 200;
 
@@ -183,9 +180,25 @@ pub struct Worker {
 enum Target {
     /// Straight into the app's surface (the controls hidden, playing), turned: the UI's DAMAGE shows it later.
     Surface(neoapp::RawTarget, Turn),
+    /// (DP5) As NV12 into the shell's video buffer `index` (the display converts and scales it): VIDEO_SHOW shows it.
+    Plane(VideoDst),
+    /// (GX9) Through the GPU, converted and turned, into the shell's XRGB video buffer `index` (chunk handle, set).
+    Gpu(i32, u32, usize),
     /// A Slint image of this size, for under the controls, into the buffer given when it is that size.
     Slint(u32, u32, Option<SharedPixelBuffer<Rgb8Pixel>>),
 }
+
+/// (DP5) A video buffer's mapping here: `len` bytes, `stride` per line, buffer `index` of the set.
+struct VideoDst {
+    px: *mut u8,
+    len: usize,
+    stride: usize,
+    index: usize,
+}
+
+// SAFETY: the pointer is into the shell's chunk, which our handle keeps for the video set's life; one picture writes it
+// at a time, and only while the shell doesn't hold that buffer.
+unsafe impl Send for VideoDst {}
 
 struct Job {
     /// The layout it was asked for, and the seek count when the picture was taken.
@@ -210,6 +223,10 @@ struct Done {
     failed: bool,
     /// With the helper: the converter's own share (0 without).
     own_us: u32,
+    /// (DP5, GX9) The video buffer it went into, to VIDEO_SHOW; the GPU's part of `us` (GX9); the GPU failed.
+    plane: Option<usize>,
+    gpu_us: u32,
+    gpu_failed: bool,
 }
 
 #[derive(Default)]
@@ -267,12 +284,14 @@ impl Helper {
 
 impl Converter {
     fn run(&self) -> ! {
+        // (GX9) the GPU's buffers, this thread's: made at the first landscape picture
+        let mut rig: Option<Result<crate::plane::Rig, i32>> = None;
         loop {
             self.wake.wait();
             let Some(j) = self.q.lock().job.take() else {
                 continue;
             };
-            let d = convert(j, &self.helper);
+            let d = convert(j, &self.helper, &mut rig);
             self.q.lock().done = Some(d);
             self.done.signal();
         }
@@ -300,11 +319,39 @@ impl Converter {
     }
 }
 
-fn convert(j: Job, helper: &Helper) -> Done {
+fn convert(j: Job, helper: &Helper, rig: &mut Option<Result<crate::plane::Rig, i32>>) -> Done {
     use core::sync::atomic::Ordering;
     let t0 = time::fast_counter();
     let mut own_us = 0;
+    let (mut plane, mut gpu_us, mut gpu_failed) = (None, 0, false);
     let (surface, slint, failed) = match j.target {
+        Target::Plane(d) => {
+            let (w, h) = crate::plane::even(&j.frame);
+            // SAFETY: see `VideoDst`: `len` bytes of the shell's chunk, mapped here, the shell not reading this buffer.
+            let px = unsafe { core::slice::from_raw_parts_mut(d.px, d.len) };
+            crate::plane::fill_nv12(&j.frame, px, d.stride, w as usize, h as usize);
+            plane = Some(d.index);
+            (None, None, false)
+        }
+        Target::Gpu(chunk, set, index) => {
+            let r = rig.get_or_insert_with(crate::plane::Rig::new);
+            match r
+                .as_mut()
+                .map_err(|e| *e)
+                .and_then(|r| r.run(&j.frame, chunk, set))
+            {
+                Ok(t) => {
+                    own_us = t.fill_us;
+                    gpu_us = t.gpu_us;
+                    plane = Some(index);
+                }
+                Err(e) => {
+                    dprintln!("files: video GPU failed ({}): the CPU converts", e);
+                    gpu_failed = true;
+                }
+            }
+            (None, None, false)
+        }
         Target::Surface(mut t, turn) => {
             let (stride, r) = (t.stride, t.rect);
             let px = t.pixels();
@@ -350,6 +397,9 @@ fn convert(j: Job, helper: &Helper) -> Done {
         us: elapsed_us(t0),
         own_us,
         failed,
+        plane,
+        gpu_us,
+        gpu_failed,
     }
 }
 
@@ -619,13 +669,6 @@ impl Worker {
         let t = &tracks[v];
         if !t.codec.played() {
             answer(Err(format!("{} isn't supported.", t.codec.name())));
-            return None;
-        }
-        if t.width * t.height > HEAP_PIXELS && t.width * t.height <= MAX_PIXELS {
-            answer(Err(format!(
-                "Files can't play videos over 720p yet ({} × {}): they need more memory than it has for now.",
-                t.width, t.height
-            )));
             return None;
         }
         if t.width * t.height > MAX_PIXELS {
@@ -1033,10 +1076,43 @@ pub struct Video {
     /// The worker's last turn count seen, and when it last changed.
     beat: u32,
     beat_at: u32,
+    /// (DP5, GX9) The shell's video buffers (NV12 or XRGB, their size; the set's count), a picture of ours on its
+    /// video plane; when it last said it couldn't show one (a second's pause before the next try: the CPU draws), or
+    /// that it never can (a shell or display without it); the GPU failed (the CPU turns landscape pictures).
+    vset: Option<VSet>,
+    sets: u32,
+    plane_on: bool,
+    plane_off_at: Option<u32>,
+    no_plane: bool,
+    no_gpu: bool,
+    /// this window: the plane's refusals, the GPU's time, and the VIDEO_SHOW calls' time (µs)
+    refused: u32,
+    gpu_us: u64,
+    show_us: u64,
 }
 
-/// Pictures straight into the surface; the picture's place in the view; landscape.
-type Key = (bool, (u32, u32, u32, u32), bool);
+/// (DP5, GX9) A video buffer set the shell made for us.
+struct VSet {
+    nv12: bool,
+    w: u32,
+    h: u32,
+    chunks: Vec<e32::chunk::Chunk>,
+}
+
+/// How pictures reach the screen: the CPU (surface or Slint), (DP5) the video plane, (GX9) the GPU and the plane.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Mode {
+    #[default]
+    Cpu,
+    Plane,
+    Gpu,
+}
+
+/// After the shell refused the plane, the CPU draws this long before the next try.
+const PLANE_RETRY_US: u32 = 1_000_000;
+
+/// Pictures straight into the surface; the picture's place in the view; landscape; (DP5, GX9) how.
+type Key = (bool, (u32, u32, u32, u32), bool, Mode);
 
 pub(crate) fn is_video(name: &str) -> bool {
     matches!(
@@ -1140,6 +1216,15 @@ pub(crate) fn open(st: &mut State, ui: &FilesApp, o: &Open7) -> Result<&'static 
         queue_min: usize::MAX,
         beat: 0,
         beat_at: time::fast_counter(),
+        vset: None,
+        sets: 0,
+        plane_on: false,
+        plane_off_at: None,
+        no_plane: false,
+        no_gpu: false,
+        refused: 0,
+        gpu_us: 0,
+        show_us: 0,
     });
     ui.set_video_error("".into());
     ui.set_video_error_detail("".into());
@@ -1195,17 +1280,88 @@ struct Spec {
     surface: Option<(Rect, Turn)>,
     w: u32,
     h: u32,
+    mode: Mode,
+}
+
+/// (DP5, GX9) The shell's video buffer for this picture, making the set when its kind or size changes: NV12 the
+/// picture's size for the plane, XRGB turned for the GPU. None: the CPU draws it (no plane now or ever, all held).
+fn video_target(app: &App, v: &mut Video, mode: Mode, f: &Frame) -> Option<Target> {
+    let (w, h) = crate::plane::even(f);
+    let (nv12, bw, bh) = match mode {
+        Mode::Cpu => return None,
+        Mode::Plane => (true, w, h),
+        Mode::Gpu => (false, h, w),
+    };
+    if !v
+        .vset
+        .as_ref()
+        .is_some_and(|s| (s.nv12, s.w, s.h) == (nv12, bw, bh))
+    {
+        v.vset = None;
+        v.plane_on = false; // a new set takes the old one off the plane
+        match app.video_buffers(nv12, bw as usize, bh as usize) {
+            Ok(chunks) => {
+                v.sets = v.sets.wrapping_add(1);
+                v.vset = Some(VSet {
+                    nv12,
+                    w: bw,
+                    h: bh,
+                    chunks,
+                });
+                dprintln!(
+                    "files: video {} {}x{} on the display's video plane",
+                    if nv12 { "NV12" } else { "GPU XRGB" },
+                    bw,
+                    bh
+                );
+            }
+            Err(e) => {
+                dprintln!("files: video no video plane ({}): the CPU draws", e);
+                if e == e32::sys::err::KERR_NOT_SUPPORTED {
+                    v.no_plane = true;
+                } else {
+                    v.plane_off_at = Some(time::fast_counter());
+                }
+                return None;
+            }
+        }
+    }
+    let s = v.vset.as_ref()?;
+    let index = app.video_free()?;
+    let c = &s.chunks[index];
+    Some(match mode {
+        Mode::Plane => Target::Plane(VideoDst {
+            px: c.base(),
+            len: proto_video_bytes(true, bw, bh),
+            stride: neoui_proto::ipc::video_stride(neoui_proto::ipc::VIDEO_NV12, bw as usize),
+            index,
+        }),
+        _ => Target::Gpu(c.handle(), v.sets, index),
+    })
+}
+
+fn proto_video_bytes(nv12: bool, w: u32, h: u32) -> usize {
+    use neoui_proto::ipc as p;
+    p::video_bytes(
+        if nv12 {
+            p::VIDEO_NV12
+        } else {
+            p::VIDEO_XRGB8888
+        },
+        w as usize,
+        h as usize,
+    )
 }
 
 fn post(app: &App, w: &Worker, v: &mut Video, spec: Spec, frame: Frame, count: bool, epoch: u32) {
-    let target = match spec
-        .surface
-        .and_then(|(r, turn)| app.raw_target(r).map(|t| Target::Surface(t, turn)))
-    {
+    let target = match video_target(app, v, spec.mode, &frame).or_else(|| {
+        spec.surface
+            .and_then(|(r, turn)| app.raw_target(r).map(|t| Target::Surface(t, turn)))
+    }) {
         Some(t) => t,
         None => Target::Slint(spec.w, spec.h, v.spare.take()),
     };
-    v.pending = Some(matches!(target, Target::Surface(..)));
+    v.pending = Some(!matches!(target, Target::Slint(..)));
     v.posted_at = time::fast_counter();
     w.conv.post(Job {
         layout: v.layout,
@@ -1290,7 +1446,25 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         ui.set_video_frame(Image::default()); // the Slint frame goes: the surface shows the pictures from now
         v.spare = v.showing.take().or(v.spare.take()); // one buffer kept for when the controls come back
     }
-    let key: Key = (!p.controls && playing, p.place(), p.landscape);
+    let raw = !p.controls && playing;
+    let mode = if !raw
+        || v.no_plane
+        || v.plane_off_at
+            .is_some_and(|t| elapsed_us(t) < PLANE_RETRY_US)
+    {
+        Mode::Cpu
+    } else if !p.landscape {
+        Mode::Plane
+    } else if v.no_gpu {
+        Mode::Cpu
+    } else {
+        Mode::Gpu
+    };
+    if mode == Mode::Cpu && v.plane_on {
+        v.plane_on = false;
+        let _ = app.video_off();
+    }
+    let key: Key = (raw, p.place(), p.landscape, mode);
     let fresh = key != v.key;
     if fresh {
         v.key = key;
@@ -1311,6 +1485,7 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         // turned, Slint draws a half-size picture scaled up: 1.5 MB, not 6.2 MB (out of heap on the Pixel, 2026-11-26)
         w: if key.2 { (pw / 2).max(1) } else { pw },
         h: if key.2 { (ph / 2).max(1) } else { ph },
+        mode,
     };
     // the converter's answer; one from before a seek goes
     if v.pending.is_some()
@@ -1324,7 +1499,13 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
             dprintln!("files: video no memory for a {}x{} picture", spec.w, spec.h);
             return fail(ui, w, v, "Files ran out of memory for this video.");
         }
-        v.ready = Some(d);
+        v.gpu_us += u64::from(d.gpu_us);
+        if d.gpu_failed {
+            v.no_gpu = true; // this picture is lost; the next ones the CPU turns
+            v.dropped += u32::from(d.count);
+        } else {
+            v.ready = Some(d);
+        }
     }
     if v.pending.is_some() && elapsed_us(v.posted_at) > CONVERT_DEAD_US {
         dprintln!("files: video converter stopped answering, started again");
@@ -1360,18 +1541,38 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         if let Some(r) = d.surface {
             let _ = app.damage(r);
         }
+        let mut lost = false;
+        if let (Some(i), Some((r, _))) = (d.plane, spec.surface) {
+            let ts = time::fast_counter();
+            match app.video_show(i, crate::plane::hd(&d.frame), r) {
+                Ok(()) => v.plane_on = true,
+                Err(e) => {
+                    // something of the shell's over us, or not in front: the CPU draws for a while (this one is lost)
+                    if v.refused == 0 {
+                        dprintln!("files: video plane refused ({}): the CPU draws for now", e);
+                    }
+                    v.refused += 1;
+                    v.plane_on = false;
+                    v.plane_off_at = Some(time::fast_counter());
+                    lost = true;
+                }
+            }
+            v.show_us += u64::from(elapsed_us(ts));
+        }
         if let Some(b) = d.slint {
             ui.set_video_frame(Image::from_rgb8(b.clone()));
             v.spare = v.showing.replace(b); // the image it replaced is gone: its buffer takes the next picture
             v.slint_layout = d.layout;
         }
         v.present_us += u64::from(elapsed_us(t0));
-        if d.count {
+        if d.count && lost {
+            v.dropped += 1;
+        } else if d.count {
             v.worst_us = v.worst_us.max((now - d.frame.pts_us).abs());
             v.shown_us = d.frame.pts_us;
             v.shown += 1;
         }
-        v.raw = d.surface.is_some();
+        v.raw = d.surface.is_some() || d.plane.is_some();
         v.last = Some(d.frame);
     }
     // the next picture to the converter: one converted for another layout again, else the next one queued. Not on the
@@ -1455,7 +1656,30 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
                 slow[1] / 1000,
                 slow[2] / 1000
             );
+            // (DP5, GX9) how the pictures reached the screen: the CPU's copy (fill), the GPU, the VIDEO_SHOW calls
+            if mode != Mode::Cpu || v.refused > 0 {
+                let n = u64::from(v.converted.max(1));
+                dprintln!(
+                    "files: video path {}: fill {} ms, gpu {} ms, show {} ms, colour conversion on the CPU 0 ms; plane refused {}",
+                    match mode {
+                        Mode::Plane => "plane (DP5, NV12 on VIG1)",
+                        Mode::Gpu => "gpu (GX9, GPU convert+turn, plane scales)",
+                        Mode::Cpu => "cpu",
+                    },
+                    if mode == Mode::Plane {
+                        v.convert_us / 1000 / n
+                    } else {
+                        v.convert_own_us / 1000 / n
+                    },
+                    v.gpu_us / 1000 / n,
+                    v.show_us / 1000 / u64::from(v.shown.max(1)),
+                    v.refused
+                );
+            }
         }
+        v.gpu_us = 0;
+        v.show_us = 0;
+        v.refused = 0;
         v.present_us = 0;
         v.convert_us = 0;
         v.convert_own_us = 0;
@@ -1557,10 +1781,9 @@ pub(crate) fn settle(st: &mut State) {
         return;
     }
     let playing = v.state == Play::Playing;
-    if v.v
-        .as_ref()
-        .is_some_and(|p| (!p.controls && playing, p.place(), p.landscape) == v.key)
-    {
+    if v.v.as_ref().is_some_and(|p| {
+        (!p.controls && playing, p.place(), p.landscape) == (v.key.0, v.key.1, v.key.2)
+    }) {
         return;
     }
     v.layout = v.layout.wrapping_add(1);
@@ -1686,6 +1909,9 @@ pub(crate) fn close(app: &App, ui: &FilesApp, st: &mut State) {
         .is_some_and(|p| p.landscape)
     {
         app.set_landscape(false);
+    }
+    if st.video.as_ref().is_some_and(|v| v.plane_on) {
+        let _ = app.video_off();
     }
     st.video = None;
     ui.set_video_frame(Image::default());

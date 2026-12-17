@@ -9,6 +9,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adreno-regs"
+version = "0.1.0"
+source = "git+https://github.com/NeoSymbian/neogpu?rev=9e264ebafd0e320c6e7f5288b290203b7a54557a#9e264ebafd0e320c6e7f5288b290203b7a54557a"
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -940,7 +945,7 @@ dependencies = [
 [[package]]
 name = "e32"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/e32-rs?rev=f808b4399cb91724821bf89aad43eb31aa3b8111#f808b4399cb91724821bf89aad43eb31aa3b8111"
+source = "git+https://github.com/NeoSymbian/e32-rs?rev=3e54ea2559ac059f4a30c4cbcd8b028864fe391b#3e54ea2559ac059f4a30c4cbcd8b028864fe391b"
 dependencies = [
  "critical-section",
  "e32-sys",
@@ -950,7 +955,7 @@ dependencies = [
 [[package]]
 name = "e32-sys"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/e32-rs?rev=f808b4399cb91724821bf89aad43eb31aa3b8111#f808b4399cb91724821bf89aad43eb31aa3b8111"
+source = "git+https://github.com/NeoSymbian/e32-rs?rev=3e54ea2559ac059f4a30c4cbcd8b028864fe391b#3e54ea2559ac059f4a30c4cbcd8b028864fe391b"
 
 [[package]]
 name = "either"
@@ -2980,7 +2985,7 @@ version = "0.1.0"
 [[package]]
 name = "neoapp"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neoui?rev=fde284d1cca09ddc2f2e26321d612f2db523f91d#fde284d1cca09ddc2f2e26321d612f2db523f91d"
+source = "git+https://github.com/NeoSymbian/neoui?rev=1defb901b62714ac433d3f8f041e6eff826bc8a4#1defb901b62714ac433d3f8f041e6eff826bc8a4"
 dependencies = [
  "e32",
  "neoui-proto",
@@ -3014,9 +3019,19 @@ dependencies = [
  "neo-view",
  "neoapp",
  "neoaudio",
+ "neogpu",
  "neoui-proto",
  "neovideo",
  "slint",
+]
+
+[[package]]
+name = "neogpu"
+version = "0.1.0"
+source = "git+https://github.com/NeoSymbian/neogpu?rev=9e264ebafd0e320c6e7f5288b290203b7a54557a#9e264ebafd0e320c6e7f5288b290203b7a54557a"
+dependencies = [
+ "adreno-regs",
+ "e32",
 ]
 
 [[package]]
@@ -3030,7 +3045,7 @@ dependencies = [
 [[package]]
 name = "neoui-proto"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neoui?rev=fde284d1cca09ddc2f2e26321d612f2db523f91d#fde284d1cca09ddc2f2e26321d612f2db523f91d"
+source = "git+https://github.com/NeoSymbian/neoui?rev=1defb901b62714ac433d3f8f041e6eff826bc8a4#1defb901b62714ac433d3f8f041e6eff826bc8a4"
 dependencies = [
  "hmac",
  "pbkdf2",
