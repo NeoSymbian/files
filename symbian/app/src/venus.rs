@@ -70,6 +70,12 @@ struct Venus {
 /// A Venus picture buffer's chunk, mapped here; closed when the last picture of it goes.
 pub(crate) struct SlotChunk(Chunk);
 
+impl SlotChunk {
+    pub(crate) fn handle(&self) -> i32 {
+        self.0.handle()
+    }
+}
+
 // SAFETY: a process handle and a mapping every thread of Files sees; Files only reads the chunk.
 unsafe impl Send for SlotChunk {}
 unsafe impl Sync for SlotChunk {}
@@ -120,13 +126,14 @@ pub(crate) fn share(f: &Frame) -> Option<(i32, VideoShare)> {
         .then(|| (p.chunk.0.handle(), g))
 }
 
-/// (GX9) `f`'s planes for the GPU with no copy: its chunk handle, Y's and CbCr's offsets in it and the bytes per row,
-/// all 64-byte aligned as neogpu wants. None: not a Venus picture, or not aligned so.
-pub(crate) fn gpu_source(f: &Frame) -> Option<(i32, u32, u32, u32)> {
+/// (GX9) `f`'s planes for the GPU with no copy: its chunk (the GPU keeps it imported while this is held), Y's and
+/// CbCr's offsets in it and the bytes per row, all 64-byte aligned as neogpu wants. None: not a Venus picture, or not
+/// aligned so.
+pub(crate) fn gpu_source(f: &Frame) -> Option<(Arc<SlotChunk>, u32, u32, u32)> {
     let p = pic(f)?;
     let ((yo, uvo), s) = (p.sh.offsets(), p.sh.picture.stride);
     ((yo | uvo).is_multiple_of(64) && s.is_multiple_of(64))
-        .then(|| (p.chunk.0.handle(), yo as u32, uvo as u32, s))
+        .then(|| (p.chunk.clone(), yo as u32, uvo as u32, s))
 }
 
 /// A Venus picture's pixels as the CPU paths draw them (planar), copied out of its buffer (SHARED's CPU flag made the

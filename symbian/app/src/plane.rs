@@ -10,6 +10,8 @@
 //! (`VIDEO_SHARE`, video.rs), the GPU reads it ([`crate::venus::gpu_source`]). [`fill_nv12`] is the copy for the rest
 //! (the software decoders, a VENUSD before 1.1, a picture the display or the GPU can't take as it is).
 
+use crate::venus::SlotChunk;
+use alloc::sync::Arc;
 use e32::gpu::Gpu;
 use neo_format_media::av::video::Frame;
 use neogpu::e32gpu::{Bo, E32Gpu};
@@ -65,6 +67,10 @@ pub(crate) struct Rig {
     upright: Option<Bo>,
     set: u32,
     dst: alloc::vec::Vec<(i32, u32, u64)>,
+    /// (VN5) Venus's picture chunks imported (GEM handle, GPU address), each until only this holds it (its session
+    /// closed): an import and unmap per picture are the likely 3 ms of CPU a landscape 720p picture took (run 4, Pixel,
+    /// 2026-12-18).
+    src: alloc::vec::Vec<(Arc<SlotChunk>, u32, u64)>,
 }
 
 /// What one picture cost: the CPU's copy into the NV12 buffer (or the import of Venus's), the GPU's conversion and
@@ -93,12 +99,13 @@ impl Rig {
             upright: None,
             set: 0,
             dst: alloc::vec::Vec::new(),
+            src: alloc::vec::Vec::new(),
         })
     }
 
     /// `f` converted and turned a quarter clockwise into the shell's XRGB video buffer `chunk` (of video set `set`:
     /// `h` × `w`, [`proto::video_stride`] bytes per line), waiting for the GPU. A Venus picture is read where it is
-    /// (imported for this picture: VENUSD's buffers change with each clip); `f` has its pixels otherwise.
+    /// (its chunk imported once, see `src`); `f` has its pixels otherwise.
     pub(crate) fn run(&mut self, f: &Frame, chunk: i32, set: u32) -> Result<GpuTimes, i32> {
         let (w, h) = even(f);
         let t0 = e32::time::fast_counter();
@@ -129,12 +136,20 @@ impl Rig {
             }
         };
         // the source: Venus's picture where it is, else ours, filled by the CPU
+        self.forget();
         let (src, src_handle, imported) = match crate::venus::gpu_source(f) {
             Some((chunk, yo, uvo, row)) => {
-                let handle = self.gpu.import(chunk)?;
-                let iova = self.gpu.iova(handle).inspect_err(|_| {
-                    let _ = self.gpu.gem_close(handle);
-                })?;
+                let (handle, iova) = match self.src.iter().find(|s| Arc::ptr_eq(&s.0, &chunk)) {
+                    Some(s) => (s.1, s.2),
+                    None => {
+                        let handle = self.gpu.import(chunk.handle())?;
+                        let iova = self.gpu.iova(handle).inspect_err(|_| {
+                            let _ = self.gpu.gem_close(handle);
+                        })?;
+                        self.src.push((chunk, handle, iova));
+                        (handle, iova)
+                    }
+                };
                 let src = Nv12 {
                     y: iova + u64::from(yo),
                     uv: iova + u64::from(uvo),
@@ -166,16 +181,23 @@ impl Rig {
             }
         };
         let fill_us = elapsed_us(t0);
-        let r = self.convert(f, &src, src_handle, (dst_handle, dst_iova), upright_pitch);
-        if imported {
-            let _ = self.gpu.gem_close(src_handle);
-        }
-        let gpu_us = r?;
+        let gpu_us = self.convert(f, &src, src_handle, (dst_handle, dst_iova), upright_pitch)?;
         Ok(GpuTimes {
             fill_us,
             gpu_us,
             zero: imported,
         })
+    }
+
+    /// The Venus chunks only the GPU still holds (their session closed) go.
+    pub(crate) fn forget(&mut self) {
+        self.src.retain(|(chunk, handle, _)| {
+            let held = Arc::strong_count(chunk) > 1;
+            if !held {
+                let _ = self.gpu.gem_close(*handle);
+            }
+            held
+        });
     }
 
     /// The GPU's part of [`Self::run`]: `src` (GEM handle `src_handle`) to XRGB, turned into `dst`; its time (µs).

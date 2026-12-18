@@ -297,7 +297,11 @@ impl Converter {
         // (GX9) the GPU's buffers, this thread's: made at the first landscape picture
         let mut rig: Option<Result<crate::plane::Rig, i32>> = None;
         loop {
-            self.wake.wait();
+            // a turn a second without work too: a closed Venus session's chunks the GPU held go (VENUSD's memory)
+            self.wake.wait_timeout(1_000_000);
+            if let Some(Ok(r)) = rig.as_mut() {
+                r.forget();
+            }
             let Some(j) = self.q.lock().job.take() else {
                 continue;
             };
@@ -1132,6 +1136,11 @@ pub struct Video {
     plane_off_at: Option<u32>,
     no_plane: bool,
     no_gpu: bool,
+    /// The path last logged and why the CPU draws (`files: video path now`); this window's pictures that went with a
+    /// copy, by [`Copied`]; since when the plane's or the GPU's path waits for a free video buffer.
+    route: (Mode, &'static str),
+    copied: [u32; 3],
+    starved_at: Option<u32>,
     /// this window: the plane's refusals, the GPU's time, and the VIDEO_SHOW calls' time (µs)
     refused: u32,
     gpu_us: u64,
@@ -1158,6 +1167,30 @@ enum Mode {
     Plane,
     Gpu,
 }
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Plane => "plane (DP5, NV12 on VIG1)",
+            Mode::Gpu => "gpu (GX9, GPU convert+turn, plane scales)",
+            Mode::Cpu => "cpu",
+        }
+    }
+}
+
+/// Why a picture went with a copy (counted per window): the CPU's path (see `files: video path now`); no free video
+/// buffer for [`STARVED_US`] (the shell holds all three); a picture the display or the GPU can't read where it is
+/// (not Venus's, or laid out otherwise).
+#[derive(Clone, Copy)]
+enum Copied {
+    Cpu,
+    NoBuffer,
+    NotShared,
+}
+
+/// How long the plane's or the GPU's path waits for the shell to let a video buffer go before the CPU draws: the
+/// shell holds one on screen, one asked for and one until the frame after it left the screen (1080p, Pixel, run 4).
+const STARVED_US: u32 = 100_000;
 
 /// After the shell refused the plane, the CPU draws this long before the next try.
 const PLANE_RETRY_US: u32 = 1_000_000;
@@ -1273,6 +1306,9 @@ pub(crate) fn open(st: &mut State, ui: &FilesApp, o: &Open7) -> Result<&'static 
         plane_off_at: None,
         no_plane: false,
         no_gpu: false,
+        route: (Mode::Cpu, ""),
+        copied: [0; 3],
+        starved_at: None,
         refused: 0,
         gpu_us: 0,
         show_us: 0,
@@ -1412,7 +1448,20 @@ fn proto_video_bytes(nv12: bool, w: u32, h: u32) -> usize {
 }
 
 fn post(app: &App, w: &Worker, v: &mut Video, spec: Spec, frame: Frame, count: bool, epoch: u32) {
-    let target = match video_target(app, v, spec.mode, &frame).or_else(|| {
+    let planned = video_target(app, v, spec.mode, &frame);
+    let copied = match (spec.mode, &planned) {
+        (Mode::Cpu, _) => Some(Copied::Cpu),
+        (_, None) => Some(Copied::NoBuffer),
+        (_, Some(Target::Plane(_))) => Some(Copied::NotShared),
+        (_, Some(Target::Gpu(..))) if crate::venus::gpu_source(&frame).is_none() => {
+            Some(Copied::NotShared)
+        }
+        _ => None,
+    };
+    if count && let Some(c) = copied {
+        v.copied[c as usize] += 1;
+    }
+    let target = match planned.or_else(|| {
         spec.surface
             .and_then(|(r, turn)| app.raw_target(r).map(|t| Target::Surface(t, turn)))
     }) {
@@ -1517,19 +1566,37 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.spare = v.showing.take().or(v.spare.take()); // one buffer kept for when the controls come back
     }
     let raw = !p.controls && playing;
-    let mode = if !raw
-        || v.no_plane
-        || v.plane_off_at
-            .is_some_and(|t| elapsed_us(t) < PLANE_RETRY_US)
+    // (DP5, GX9) how the pictures go, and why the CPU draws them when it does: a line at each change
+    let (mode, why) = if !playing {
+        (Mode::Cpu, "not playing")
+    } else if p.controls {
+        (Mode::Cpu, "the controls show")
+    } else if v.no_plane {
+        (Mode::Cpu, "no video plane in the shell or display")
+    } else if v
+        .plane_off_at
+        .is_some_and(|t| elapsed_us(t) < PLANE_RETRY_US)
     {
-        Mode::Cpu
+        (
+            Mode::Cpu,
+            "the shell refused the plane or its buffers (a second)",
+        )
     } else if !p.landscape {
-        Mode::Plane
+        (Mode::Plane, "")
     } else if v.no_gpu {
-        Mode::Cpu
+        (Mode::Cpu, "the GPU failed")
     } else {
-        Mode::Gpu
+        (Mode::Gpu, "")
     };
+    if (mode, why) != v.route {
+        v.route = (mode, why);
+        dprintln!(
+            "files: video path now {}{}{}",
+            mode.name(),
+            if why.is_empty() { "" } else { ": " },
+            why
+        );
+    }
     if mode == Mode::Cpu && v.plane_on {
         v.plane_on = false;
         let _ = app.video_off();
@@ -1655,13 +1722,20 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.raw = d.surface.is_some() || d.plane.is_some();
         v.last = Some(d.frame);
     }
+    // (DP5, GX9) the shell holds all three video buffers: the next picture waits for one a while, not the CPU
+    if mode == Mode::Cpu || app.video_free().is_some() {
+        v.starved_at = None;
+    } else if v.starved_at.is_none() {
+        v.starved_at = Some(time::fast_counter());
+    }
+    let starved = v.starved_at.is_some_and(|t| elapsed_us(t) < STARVED_US);
     // the next picture to the converter: one converted for another layout again, else the next one queued. Not on the
     // turn the surface takes over: Slint clears the area in this turn's redraw first.
     if v.pending.is_none() && !(fresh && key.0) {
         if let Some(mut d) = v.ready.take_if(|d| d.layout != v.layout) {
             v.spare = v.spare.take().or(d.slint.take());
             post(app, w, v, spec, d.frame, d.count, d.epoch);
-        } else if v.ready.is_none() {
+        } else if v.ready.is_none() && !starved {
             let (f, late) = {
                 let mut q = w.q.lock();
                 if q.seeks == epoch {
@@ -1707,12 +1781,13 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         };
         if v.shown > 0 {
             dprintln!(
-                "files: video {}.{} fps shown, {} dropped, worst A/V {} ms{}; decode {} at {} ms (max {}), convert {} ms (own {}), present {} ms, stall {} ms, clock jump {} ms",
+                "files: video {}.{} fps shown, {} dropped, worst A/V {} ms{} {:?}; decode {} at {} ms (max {}), convert {} ms (own {}), present {} ms, stall {} ms, clock jump {} ms",
                 u64::from(v.shown) * 1_000_000 / secs,
                 u64::from(v.shown) * 10_000_000 / secs % 10,
                 v.dropped,
                 v.worst_us / 1000,
                 if v.raw { ", raw" } else { "" },
+                mode,
                 decoded,
                 decode_us / 1000 / u64::from(decoded.max(1)),
                 decode_max / 1000,
@@ -1737,15 +1812,11 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
                 slow[2] / 1000
             );
             // (DP5, GX9) how the pictures reached the screen: the CPU's copy (fill), the GPU, the VIDEO_SHOW calls
-            if mode != Mode::Cpu || v.refused > 0 {
+            {
                 let n = u64::from(v.converted.max(1));
                 dprintln!(
-                    "files: video path {}: fill {} ms, gpu {} ms, show {} ms, colour conversion on the CPU 0 ms; plane refused {}; zero copy {} of {}",
-                    match mode {
-                        Mode::Plane => "plane (DP5, NV12 on VIG1)",
-                        Mode::Gpu => "gpu (GX9, GPU convert+turn, plane scales)",
-                        Mode::Cpu => "cpu",
-                    },
+                    "files: video path {}: fill {} ms, gpu {} ms, show {} ms; plane refused {}; zero copy {} of {}; copied: cpu path {}, no free buffer {}, not shared {}",
+                    mode.name(),
                     if mode == Mode::Plane {
                         v.convert_us / 1000 / n
                     } else {
@@ -1755,7 +1826,10 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
                     v.show_us / 1000 / u64::from(v.shown.max(1)),
                     v.refused,
                     v.zero,
-                    v.shown
+                    v.shown,
+                    v.copied[Copied::Cpu as usize],
+                    v.copied[Copied::NoBuffer as usize],
+                    v.copied[Copied::NotShared as usize]
                 );
             }
         }
@@ -1763,6 +1837,7 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.show_us = 0;
         v.zero = 0;
         v.refused = 0;
+        v.copied = [0; 3];
         v.present_us = 0;
         v.convert_us = 0;
         v.convert_own_us = 0;
