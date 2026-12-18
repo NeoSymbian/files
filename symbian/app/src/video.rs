@@ -1427,6 +1427,26 @@ fn video_target(app: &App, v: &mut Video, mode: Mode, f: &Frame) -> Option<Targe
     })
 }
 
+/// (GX9) The XRGB set for the clip's pictures and the GPU made ready before the first landscape picture with the
+/// controls hidden: made then, they stalled the clip half a second (run 5). Nothing if the set is there already.
+fn warm_gpu(app: &App, w: &Worker, v: &mut Video) {
+    let Some(c) = v.clip.as_ref() else { return };
+    let (pw, ph) = (c.size.0 & !1, c.size.1 & !1);
+    if v.vset
+        .as_ref()
+        .is_some_and(|s| (s.nv12, s.w, s.h) == (false, ph, pw))
+    {
+        return;
+    }
+    // make_set logs the set or why not (then tried again a second later, see poll)
+    if make_set(app, v, false, ph, pw)
+        && let Some(s) = v.vset.as_ref()
+    {
+        let chunks = s.chunks.iter().map(|c| c.handle()).collect();
+        w.conv.warm(chunks, v.sets, pw, ph);
+    }
+}
+
 /// (DP5, GX9) The shell's video buffer set of this kind and size, made if it isn't: false if the shell can't.
 fn make_set(app: &App, v: &mut Video, nv12: bool, bw: u32, bh: u32) -> bool {
     if !v
@@ -1638,6 +1658,17 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
     if fresh {
         v.key = key;
         v.layout = v.layout.wrapping_add(1);
+    }
+    // (GX9) landscape while the CPU draws (the controls, a pause, the end): the GPU's set made ready, again a second
+    // after the shell couldn't make it (its room still held by the last set, run 6)
+    if mode == Mode::Cpu
+        && key.2
+        && !v.no_gpu
+        && !v.no_plane
+        && v.plane_off_at
+            .is_none_or(|t| elapsed_us(t) >= PLANE_RETRY_US)
+    {
+        warm_gpu(app, w, v);
     }
     let (x, y, pw, ph) = key.1;
     let spec = Spec {
@@ -2027,17 +2058,8 @@ pub(crate) fn act(app: &App, ui: &FilesApp, st: &mut State, a: Act) {
             p.landscape = !p.landscape;
             app.set_landscape(p.landscape);
             dprintln!("files: video landscape {}", p.landscape);
-            // (GX9) the set and the GPU made ready now, not at the first picture with the controls hidden
-            if let (true, false, false, Some(c)) =
-                (p.landscape, v.no_gpu, v.no_plane, v.clip.as_ref())
-            {
-                let (pw, ph) = (c.size.0 & !1, c.size.1 & !1);
-                if make_set(app, v, false, ph, pw)
-                    && let Some(s) = v.vset.as_ref()
-                {
-                    let chunks = s.chunks.iter().map(|c| c.handle()).collect();
-                    w.conv.warm(chunks, v.sets, pw, ph);
-                }
+            if p.landscape && !v.no_gpu && !v.no_plane {
+                warm_gpu(app, w, v);
             }
         }
         Act::Full => {

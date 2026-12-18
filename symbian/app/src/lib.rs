@@ -1353,8 +1353,12 @@ fn show_tab(app: &App, ui: &FilesApp, st: &mut State, i: usize) {
 
 /// A file opens in the viewer (or the app "Always" names for its type), a folder (ends with `\`) as a folder.
 fn open_path(app: &App, ui: &FilesApp, st: &mut State, p: &str) {
-    if !p.ends_with('\\') && fa8::open_always(app, st, p) {
-        return;
+    if !p.ends_with('\\') {
+        // the search field's keyboard would cover the viewer's controls (a viewer that types asks again)
+        ui.global::<KeyboardFocus>().invoke_close();
+        if fa8::open_always(app, st, p) {
+            return;
+        }
     }
     open_here(app, ui, st, p);
 }
