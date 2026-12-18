@@ -1390,6 +1390,7 @@ fn pick(frames: &mut VecDeque<Frame>, now: i64, shown: bool) -> (Option<Frame>, 
 /// Where the next picture goes: the surface rectangle and turn, or None for Slint at this size.
 #[derive(Clone, Copy)]
 struct Spec {
+    /// where the picture shows (the app's surface coordinates) unless Slint draws it
     surface: Option<(Rect, Turn)>,
     w: u32,
     h: u32,
@@ -1515,9 +1516,16 @@ fn post(app: &App, w: &Worker, v: &mut Video, spec: Spec, frame: Frame, count: b
     }
     let target = match planned.or_else(|| {
         spec.surface
+            .filter(|_| spec.mode == Mode::Cpu)
             .and_then(|(r, turn)| app.raw_target(r).map(|t| Target::Surface(t, turn)))
     }) {
         Some(t) => t,
+        // (DP5 overlay) the shell holds the plane's buffers: a picture in the surface or Slint's would stay over the
+        // plane's (the shell shows the app's pixels in its rectangle over it), so this one goes
+        None if spec.mode != Mode::Cpu => {
+            v.dropped += u32::from(count);
+            return;
+        }
         None => Target::Slint(spec.w, spec.h, v.spare.take()),
     };
     v.pending = Some(!matches!(target, Target::Slint(..)));
@@ -1618,11 +1626,10 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.spare = v.showing.take().or(v.spare.take()); // one buffer kept for when the controls come back
     }
     let raw = !p.controls && playing;
-    // (DP5, GX9) how the pictures go, and why the CPU draws them when it does: a line at each change
+    // (DP5, GX9) how the pictures go, and why the CPU draws them when it does: a line at each change. (DP5 overlay)
+    // The controls show over the plane: the shell shows the app's pixels in the video's rectangle over it.
     let (mode, why) = if !playing {
         (Mode::Cpu, "not playing")
-    } else if p.controls {
-        (Mode::Cpu, "the controls show")
     } else if v.no_plane {
         (Mode::Cpu, "no video plane in the shell or display")
     } else if v
@@ -1653,9 +1660,15 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.plane_on = false;
         let _ = app.video_off();
     }
-    let key: Key = (raw, p.place(), p.landscape, mode);
+    // key.0: the pictures are not Slint's (the surface's or the plane's)
+    let key: Key = (raw || mode != Mode::Cpu, p.place(), p.landscape, mode);
     let fresh = key != v.key;
     if fresh {
+        if key.0 && !v.key.0 {
+            // (DP5 overlay) Slint's picture goes: the shell would show it over the plane's
+            ui.set_video_frame(Image::default());
+            v.spare = v.showing.take().or(v.spare.take());
+        }
         v.key = key;
         v.layout = v.layout.wrapping_add(1);
     }
@@ -2006,8 +2019,13 @@ pub(crate) fn settle(st: &mut State) {
         return;
     }
     let playing = v.state == Play::Playing;
+    // a plane's picture (the key's mode) is under the controls, not in the surface
     if v.v.as_ref().is_some_and(|p| {
-        (!p.controls && playing, p.place(), p.landscape) == (v.key.0, v.key.1, v.key.2)
+        (
+            (!p.controls && playing) || v.key.3 != Mode::Cpu,
+            p.place(),
+            p.landscape,
+        ) == (v.key.0, v.key.1, v.key.2)
     }) {
         return;
     }
