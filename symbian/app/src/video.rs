@@ -92,6 +92,8 @@ const HELPER_WAIT_US: i32 = 1_000_000;
 const DRAIN_STUCK_US: u32 = 500_000;
 /// A worker silent this long while playing has died.
 const WORKER_DEAD_US: u32 = 2_000_000;
+/// The same before a clip's first picture is shown.
+const WORKER_START_US: u32 = 10_000_000;
 /// A converter silent this long has died (a panic ends the thread): the clip stops with the error card.
 const CONVERT_DEAD_US: u32 = 2_000_000;
 
@@ -160,6 +162,9 @@ struct Shared {
     seeks: u32,
     /// Counts the worker's turns: one that stands still has died (a panic ends the thread).
     beat: u32,
+    /// The decoder thread that is the worker now ([`Worker::spawn_decoder`] counts them): one replaced while it hung
+    /// (in a DECODE Venus couldn't take) stops when it wakes, and its pictures are dropped.
+    worker: u32,
     /// The slowest picture's decode (this window).
     decode_max_us: u32,
     /// The worker's slowest read, sound decode and sound write (this window).
@@ -457,6 +462,8 @@ fn slint_buffer(
 /// A clip open in the worker.
 struct Now<'a> {
     n: u32,
+    /// The decoder thread that opened it (`Shared::worker`).
+    worker: u32,
     demux: Box<dyn av::Demux + 'a>,
     vtrack: usize,
     vdec: Box<dyn video::VideoDecode>,
@@ -540,6 +547,11 @@ impl Worker {
     }
 
     fn spawn_decoder(&'static self) -> bool {
+        let me = {
+            let mut q = self.q.lock();
+            q.worker = q.worker.wrapping_add(1);
+            q.worker
+        };
         e32::thread::spawn_with_stack(STACK, move || {
             // the decoder needs a fast core: left to the scheduler it ran on the A55s at 20 fps (Pixel, 2026-11-26)
             pin(FAST_CPU);
@@ -547,7 +559,7 @@ impl Worker {
                 self.q.lock().started = false;
                 return -1;
             };
-            self.run(&fs);
+            self.run(&fs, me);
             0
         })
         .is_ok()
@@ -572,15 +584,23 @@ impl Worker {
         self.wake.signal();
     }
 
-    fn run(&self, fs: &E32Fs) {
+    fn run(&self, fs: &E32Fs, me: u32) {
         let mut now: Option<Now<'_>> = None;
         loop {
-            let cmds = core::mem::take(&mut self.q.lock().cmds);
+            let cmds = {
+                let mut q = self.q.lock();
+                if q.worker != me {
+                    // replaced while it hung (Pixel 2026-12-18: two workers fed one queue, the old one in software)
+                    dprintln!("files: video worker {} replaced: it stops", me);
+                    return; // `now` goes: its Venus session closes
+                }
+                core::mem::take(&mut q.cmds)
+            };
             for c in cmds {
                 match c {
                     Cmd::Open(n, path, at, play) => {
                         drop(now.take());
-                        now = self.open(fs, n, &path, at, play);
+                        now = self.open(fs, n, &path, at, play, me);
                     }
                     Cmd::Close => {
                         now = None;
@@ -653,6 +673,7 @@ impl Worker {
         path: &str,
         at_us: u64,
         play: bool,
+        worker: u32,
     ) -> Option<Now<'a>> {
         let answer = |r: Result<Clip, String>| {
             let mut q = self.q.lock();
@@ -743,6 +764,7 @@ impl Worker {
         answer(Ok(clip));
         let mut p = Now {
             n,
+            worker,
             demux,
             vtrack: v,
             vdec,
@@ -923,6 +945,10 @@ impl Worker {
             return;
         }
         let mut q = self.q.lock();
+        if q.worker != p.worker {
+            p.pictures.clear(); // a replaced worker's
+            return;
+        }
         let (n, gap) = (p.pictures.len(), elapsed_us(p.kept_at));
         p.kept_at = time::fast_counter();
         for f in p.pictures.drain(..) {
@@ -1472,7 +1498,13 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
     if v.failed {
         return;
     }
-    if v.state == Play::Playing && elapsed_us(v.beat_at) > WORKER_DEAD_US {
+    // before the clip's first picture the worker may be starting VENUSD (its firmware loads in ~1 s) and Venus
+    let dead_us = if v.shown_us < 0 {
+        WORKER_START_US
+    } else {
+        WORKER_DEAD_US
+    };
+    if v.state == Play::Playing && elapsed_us(v.beat_at) > dead_us {
         // shortcut: what the dead thread held stays allocated (no unwinding); the next clip gets a new worker
         dprintln!("files: video worker stopped answering, started again");
         w.spawn_decoder();
