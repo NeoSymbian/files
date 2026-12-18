@@ -1520,8 +1520,8 @@ fn post(app: &App, w: &Worker, v: &mut Video, spec: Spec, frame: Frame, count: b
             .and_then(|(r, turn)| app.raw_target(r).map(|t| Target::Surface(t, turn)))
     }) {
         Some(t) => t,
-        // (DP5 overlay) the shell holds the plane's buffers: a picture in the surface or Slint's would stay over the
-        // plane's (the shell shows the app's pixels in its rectangle over it), so this one goes
+        // (DP5) the shell holds the plane's buffers: a picture in the surface or Slint's would stay over the plane's
+        // (the app's own plane is over the video, protocol 1.27), so this one goes
         None if spec.mode != Mode::Cpu => {
             v.dropped += u32::from(count);
             return;
@@ -1626,8 +1626,8 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.spare = v.showing.take().or(v.spare.take()); // one buffer kept for when the controls come back
     }
     let raw = !p.controls && playing;
-    // (DP5, GX9) how the pictures go, and why the CPU draws them when it does: a line at each change. (DP5 overlay)
-    // The controls show over the plane: the shell shows the app's pixels in the video's rectangle over it.
+    // (DP5, GX9) how the pictures go, and why the CPU draws them when it does: a line at each change. The controls
+    // show over the plane: the app's own plane is over it, see-through but for them (protocol 1.27).
     let (mode, why) = if !playing {
         (Mode::Cpu, "not playing")
     } else if v.no_plane {
@@ -1660,12 +1660,14 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.plane_on = false;
         let _ = app.video_off();
     }
+    // (DP5, protocol 1.27) on the plane the window is see-through but for the controls, over the shell's video plane
+    ui.set_video_see_through(mode != Mode::Cpu);
     // key.0: the pictures are not Slint's (the surface's or the plane's)
     let key: Key = (raw || mode != Mode::Cpu, p.place(), p.landscape, mode);
     let fresh = key != v.key;
     if fresh {
         if key.0 && !v.key.0 {
-            // (DP5 overlay) Slint's picture goes: the shell would show it over the plane's
+            // (DP5) Slint's picture goes: the app's plane is over the video plane's
             ui.set_video_frame(Image::default());
             v.spare = v.showing.take().or(v.spare.take());
         }
@@ -1765,7 +1767,7 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
                 Some((chunk, g)) if d.share => app.video_share(i, chunk, &g),
                 _ => Ok(()),
             };
-            match shared.and_then(|()| app.video_show(i, crate::plane::hd(&d.frame), r)) {
+            match shared.and_then(|()| app.video_show(i, crate::plane::hd(&d.frame), true, r)) {
                 Ok(()) => {
                     v.plane_on = true;
                     if d.share {
@@ -2001,6 +2003,7 @@ fn fail(ui: &FilesApp, w: &'static Worker, v: &mut Video, why: &str) {
     v.spare = None;
     w.send(Cmd::Pause);
     ui.set_video_frame(Image::default());
+    ui.set_video_see_through(false);
     ui.set_video_error("Can't play this video".into());
     ui.set_video_error_detail(why.into());
 }
@@ -2160,6 +2163,7 @@ pub(crate) fn close(app: &App, ui: &FilesApp, st: &mut State) {
     }
     st.video = None;
     ui.set_video_frame(Image::default());
+    ui.set_video_see_through(false);
 }
 
 // ── the place in each clip ───────────────────────────────────────────────────────────────────────────────────────

@@ -579,7 +579,9 @@ component SwitchRow inherits Rectangle {
 
 export component FilesApp inherits Window {
     default-font-family: "NeoSans";
-    background: Theme.bg;
+    // (DP5) see-through while the shell shows the video under this window (only the controls drawn over it)
+    background: root.video-see-through ? transparent : Theme.bg;
+    in property <bool> video-see-through;
 
     // "browse" (the drives), "folder" or "text"
     in property <string> view: "browse";
@@ -2528,6 +2530,7 @@ export component FilesApp inherits Window {
                 name: root.name;
                 menu: root.fa7-menu;
                 frame: root.video-frame;
+                see-through: root.video-see-through;
                 vx: root.video-x;
                 vy: root.video-y;
                 vw: root.video-w;

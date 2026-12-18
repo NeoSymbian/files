@@ -112,6 +112,8 @@ export component VideoView inherits Rectangle {
     in property <[string]> menu;
     // the frame while the controls show or the clip is paused (Slint draws it); otherwise Rust writes the surface
     in property <image> frame;
+    // (DP5) the shell's video plane is under the app: nothing but the controls drawn (alpha 0 elsewhere)
+    in property <bool> see-through;
     // the picture's place in the view, px (Rust fits it: VideoPlayer::picture)
     in property <int> vx;
     in property <int> vy;
@@ -154,7 +156,7 @@ export component VideoView inherits Rectangle {
     changed view-h => {
         root.resized(self.view-w, self.view-h);
     }
-    background: #000000;
+    background: root.see-through ? transparent : #000000;
 
     Image {
         x: root.vx * 1px;
