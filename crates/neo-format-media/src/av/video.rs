@@ -7,7 +7,9 @@
 use super::{Codec, Packet, Track};
 use crate::{Error, Result};
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::any::Any;
 
 /// One picture, 8-bit 4:2:0: the chroma planes are half as wide and high (rounded up).
 #[derive(Clone, Debug, Default)]
@@ -20,6 +22,9 @@ pub struct Frame {
     pub y_stride: usize,
     pub uv_stride: usize,
     pub pts_us: i64,
+    /// A device's picture the pixels are in instead of `y`, `u`, `v` (empty then): a hardware decoder's buffer, shown
+    /// or converted where it is. Its owner downcasts it; the last clone's drop gives the picture back.
+    pub hw: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Frame {
@@ -86,6 +91,7 @@ impl H264 {
             y_stride,
             uv_stride,
             pts_us,
+            hw: None,
         })
     }
 }
@@ -142,6 +148,7 @@ impl VideoDecode for Vp8 {
                 y_stride: pic.y_stride,
                 uv_stride: pic.uv_stride,
                 pts_us: p.pts_us,
+                hw: None,
             });
         }
         Ok(())
@@ -200,6 +207,7 @@ impl Vp9 {
                 y_stride: f.strides[0],
                 uv_stride: f.strides[1],
                 pts_us: f.pts.unwrap_or(0),
+                hw: None,
             });
         }
     }

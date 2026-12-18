@@ -60,9 +60,6 @@ const IDLE_US: i32 = 10_000;
 pub const POLL_US: i32 = 250_000;
 /// The largest picture played (level 4.1).
 const MAX_PIXELS: u32 = 1920 * 1088;
-/// The largest picture the 64 MB heap holds with the queue and the decoder's references: 1080p ran the worker out of
-/// memory (Pixel, 2026-11-26). shortcut: raise to MAX_PIXELS when e32-rs#17 (heap 256 MB) is in Files' e32 pin.
-const HEAP_PIXELS: u32 = 1280 * 736;
 const PLACES: &str = "C:\\private\\e0006001\\videos.dat";
 const PLACES_MAX: usize = 200;
 
@@ -95,6 +92,8 @@ const HELPER_WAIT_US: i32 = 1_000_000;
 const DRAIN_STUCK_US: u32 = 500_000;
 /// A worker silent this long while playing has died.
 const WORKER_DEAD_US: u32 = 2_000_000;
+/// The same before a clip's first picture is shown.
+const WORKER_START_US: u32 = 10_000_000;
 /// A converter silent this long has died (a panic ends the thread): the clip stops with the error card.
 const CONVERT_DEAD_US: u32 = 2_000_000;
 
@@ -163,6 +162,9 @@ struct Shared {
     seeks: u32,
     /// Counts the worker's turns: one that stands still has died (a panic ends the thread).
     beat: u32,
+    /// The decoder thread that is the worker now ([`Worker::spawn_decoder`] counts them): one replaced while it hung
+    /// (in a DECODE Venus couldn't take) stops when it wakes, and its pictures are dropped.
+    worker: u32,
     /// The slowest picture's decode (this window).
     decode_max_us: u32,
     /// The worker's slowest read, sound decode and sound write (this window).
@@ -183,9 +185,27 @@ pub struct Worker {
 enum Target {
     /// Straight into the app's surface (the controls hidden, playing), turned: the UI's DAMAGE shows it later.
     Surface(neoapp::RawTarget, Turn),
+    /// (DP5) As NV12 into the shell's video buffer `index` (the display converts and scales it): VIDEO_SHOW shows it.
+    Plane(VideoDst),
+    /// (GX9) Through the GPU, converted and turned, into the shell's XRGB video buffer `index` (chunk handle, set).
+    Gpu(i32, u32, usize),
+    /// (DP5, VN5) Venus's own picture as video buffer `index`: nothing to do here, VIDEO_SHARE hands it to the shell.
+    Share(usize),
     /// A Slint image of this size, for under the controls, into the buffer given when it is that size.
     Slint(u32, u32, Option<SharedPixelBuffer<Rgb8Pixel>>),
 }
+
+/// (DP5) A video buffer's mapping here: `len` bytes, `stride` per line, buffer `index` of the set.
+struct VideoDst {
+    px: *mut u8,
+    len: usize,
+    stride: usize,
+    index: usize,
+}
+
+// SAFETY: the pointer is into the shell's chunk, which our handle keeps for the video set's life; one picture writes it
+// at a time, and only while the shell doesn't hold that buffer.
+unsafe impl Send for VideoDst {}
 
 struct Job {
     /// The layout it was asked for, and the seek count when the picture was taken.
@@ -210,12 +230,21 @@ struct Done {
     failed: bool,
     /// With the helper: the converter's own share (0 without).
     own_us: u32,
+    /// (DP5, GX9) The video buffer it went into, to VIDEO_SHOW (VIDEO_SHARE first: Venus's own picture); the GPU's
+    /// part of `us` (GX9); the GPU failed; (VN5) it reached its buffer without a copy.
+    plane: Option<usize>,
+    share: bool,
+    gpu_us: u32,
+    gpu_failed: bool,
+    zero: bool,
 }
 
 #[derive(Default)]
 struct Conv {
     job: Option<Job>,
     done: Option<Done>,
+    /// (GX9) the GPU made ready for a set before its first picture: its buffers, the set's count, the picture's size
+    warm: Option<(Vec<i32>, u32, u32, u32)>,
 }
 
 /// One picture at a time: the UI posts a job, the converter answers with `done`.
@@ -267,12 +296,35 @@ impl Helper {
 
 impl Converter {
     fn run(&self) -> ! {
+        // (GX9) the GPU's buffers, this thread's: made at the first landscape picture
+        let mut rig: Option<Result<crate::plane::Rig, i32>> = None;
         loop {
-            self.wake.wait();
-            let Some(j) = self.q.lock().job.take() else {
+            // a turn a second without work too: a closed Venus session's chunks the GPU held go (VENUSD's memory)
+            self.wake.wait_timeout(1_000_000);
+            if let Some(Ok(r)) = rig.as_mut() {
+                r.forget();
+            }
+            let (warm, job) = {
+                let mut q = self.q.lock();
+                (q.warm.take(), q.job.take())
+            };
+            if let Some((chunks, set, w, h)) = warm {
+                let t0 = time::fast_counter();
+                let r = rig.get_or_insert_with(crate::plane::Rig::new);
+                let r = r
+                    .as_mut()
+                    .map_err(|e| *e)
+                    .and_then(|r| r.warm(&chunks, set, w, h));
+                dprintln!(
+                    "files: video GPU ready in {} ms ({:?})",
+                    elapsed_us(t0) / 1000,
+                    r
+                );
+            }
+            let Some(j) = job else {
                 continue;
             };
-            let d = convert(j, &self.helper);
+            let d = convert(j, &self.helper, &mut rig);
             self.q.lock().done = Some(d);
             self.done.signal();
         }
@@ -280,6 +332,11 @@ impl Converter {
 
     fn post(&self, j: Job) {
         self.q.lock().job = Some(j);
+        self.wake.signal();
+    }
+
+    fn warm(&self, chunks: Vec<i32>, set: u32, w: u32, h: u32) {
+        self.q.lock().warm = Some((chunks, set, w, h));
         self.wake.signal();
     }
 
@@ -300,11 +357,53 @@ impl Converter {
     }
 }
 
-fn convert(j: Job, helper: &Helper) -> Done {
+fn convert(j: Job, helper: &Helper, rig: &mut Option<Result<crate::plane::Rig, i32>>) -> Done {
     use core::sync::atomic::Ordering;
     let t0 = time::fast_counter();
     let mut own_us = 0;
+    let (mut plane, mut gpu_us, mut gpu_failed, mut zero) = (None, 0, false, false);
+    // (VN5) a Venus picture the CPU draws (or copies): its pixels copied out of Venus's buffer first
+    let copied = match &j.target {
+        Target::Share(_) => None,
+        Target::Gpu(..) if crate::venus::gpu_source(&j.frame).is_some() => None,
+        _ => crate::venus::pixels(&j.frame),
+    };
+    let f = copied.as_ref().unwrap_or(&j.frame);
+    let share = matches!(j.target, Target::Share(_));
     let (surface, slint, failed) = match j.target {
+        Target::Share(index) => {
+            plane = Some(index);
+            zero = true;
+            (None, None, false)
+        }
+        Target::Plane(d) => {
+            let (w, h) = crate::plane::even(f);
+            // SAFETY: see `VideoDst`: `len` bytes of the shell's chunk, mapped here, the shell not reading this buffer.
+            let px = unsafe { core::slice::from_raw_parts_mut(d.px, d.len) };
+            crate::plane::fill_nv12(f, px, d.stride, w as usize, h as usize);
+            plane = Some(d.index);
+            (None, None, false)
+        }
+        Target::Gpu(chunk, set, index) => {
+            let r = rig.get_or_insert_with(crate::plane::Rig::new);
+            match r
+                .as_mut()
+                .map_err(|e| *e)
+                .and_then(|r| r.run(f, chunk, set))
+            {
+                Ok(t) => {
+                    own_us = t.fill_us;
+                    gpu_us = t.gpu_us;
+                    zero = t.zero;
+                    plane = Some(index);
+                }
+                Err(e) => {
+                    dprintln!("files: video GPU failed ({}): the CPU converts", e);
+                    gpu_failed = true;
+                }
+            }
+            (None, None, false)
+        }
         Target::Surface(mut t, turn) => {
             let (stride, r) = (t.stride, t.rect);
             let px = t.pixels();
@@ -312,7 +411,7 @@ fn convert(j: Job, helper: &Helper) -> Done {
             if helper.on.load(Ordering::Relaxed) && r.w * r.h >= SPLIT_PIXELS && k > 0 {
                 let (mine, theirs) = px.split_at_mut(k as usize * stride);
                 *helper.job.lock() = Some(Part {
-                    frame: &j.frame,
+                    frame: f,
                     px: theirs.as_mut_ptr(),
                     len: theirs.len(),
                     stride,
@@ -322,7 +421,7 @@ fn convert(j: Job, helper: &Helper) -> Done {
                     rows: k..r.h,
                 });
                 helper.wake.signal();
-                yuv::draw_rows(&j.frame, turn, mine, stride, r.w, r.h, 0..k);
+                yuv::draw_rows(f, turn, mine, stride, r.w, r.h, 0..k);
                 own_us = elapsed_us(t0);
                 if !helper.done.wait_timeout(HELPER_WAIT_US) {
                     // shortcut: a helper this late is taken as dead; a slow one would still read this frame
@@ -330,12 +429,12 @@ fn convert(j: Job, helper: &Helper) -> Done {
                     dprintln!("files: video helper stopped answering, the converter goes on alone");
                 }
             } else {
-                yuv::draw(&j.frame, turn, px, stride, r.w, r.h);
+                yuv::draw(f, turn, px, stride, r.w, r.h);
             }
             (Some(r), None, false)
         }
         Target::Slint(w, h, reuse) => {
-            let b = slint_buffer(&j.frame, w, h, reuse);
+            let b = slint_buffer(f, w, h, reuse);
             let failed = b.is_none();
             (None, b, failed)
         }
@@ -350,6 +449,11 @@ fn convert(j: Job, helper: &Helper) -> Done {
         us: elapsed_us(t0),
         own_us,
         failed,
+        plane,
+        share,
+        gpu_us,
+        gpu_failed,
+        zero,
     }
 }
 
@@ -386,6 +490,8 @@ fn slint_buffer(
 /// A clip open in the worker.
 struct Now<'a> {
     n: u32,
+    /// The decoder thread that opened it (`Shared::worker`).
+    worker: u32,
     demux: Box<dyn av::Demux + 'a>,
     vtrack: usize,
     vdec: Box<dyn video::VideoDecode>,
@@ -469,6 +575,11 @@ impl Worker {
     }
 
     fn spawn_decoder(&'static self) -> bool {
+        let me = {
+            let mut q = self.q.lock();
+            q.worker = q.worker.wrapping_add(1);
+            q.worker
+        };
         e32::thread::spawn_with_stack(STACK, move || {
             // the decoder needs a fast core: left to the scheduler it ran on the A55s at 20 fps (Pixel, 2026-11-26)
             pin(FAST_CPU);
@@ -476,7 +587,7 @@ impl Worker {
                 self.q.lock().started = false;
                 return -1;
             };
-            self.run(&fs);
+            self.run(&fs, me);
             0
         })
         .is_ok()
@@ -501,15 +612,23 @@ impl Worker {
         self.wake.signal();
     }
 
-    fn run(&self, fs: &E32Fs) {
+    fn run(&self, fs: &E32Fs, me: u32) {
         let mut now: Option<Now<'_>> = None;
         loop {
-            let cmds = core::mem::take(&mut self.q.lock().cmds);
+            let cmds = {
+                let mut q = self.q.lock();
+                if q.worker != me {
+                    // replaced while it hung (Pixel 2026-12-18: two workers fed one queue, the old one in software)
+                    dprintln!("files: video worker {} replaced: it stops", me);
+                    return; // `now` goes: its Venus session closes
+                }
+                core::mem::take(&mut q.cmds)
+            };
             for c in cmds {
                 match c {
                     Cmd::Open(n, path, at, play) => {
                         drop(now.take());
-                        now = self.open(fs, n, &path, at, play);
+                        now = self.open(fs, n, &path, at, play, me);
                     }
                     Cmd::Close => {
                         now = None;
@@ -582,6 +701,7 @@ impl Worker {
         path: &str,
         at_us: u64,
         play: bool,
+        worker: u32,
     ) -> Option<Now<'a>> {
         let answer = |r: Result<Clip, String>| {
             let mut q = self.q.lock();
@@ -619,13 +739,6 @@ impl Worker {
         let t = &tracks[v];
         if !t.codec.played() {
             answer(Err(format!("{} isn't supported.", t.codec.name())));
-            return None;
-        }
-        if t.width * t.height > HEAP_PIXELS && t.width * t.height <= MAX_PIXELS {
-            answer(Err(format!(
-                "Files can't play videos over 720p yet ({} × {}): they need more memory than it has for now.",
-                t.width, t.height
-            )));
             return None;
         }
         if t.width * t.height > MAX_PIXELS {
@@ -679,6 +792,7 @@ impl Worker {
         answer(Ok(clip));
         let mut p = Now {
             n,
+            worker,
             demux,
             vtrack: v,
             vdec,
@@ -859,6 +973,10 @@ impl Worker {
             return;
         }
         let mut q = self.q.lock();
+        if q.worker != p.worker {
+            p.pictures.clear(); // a replaced worker's
+            return;
+        }
         let (n, gap) = (p.pictures.len(), elapsed_us(p.kept_at));
         p.kept_at = time::fast_counter();
         for f in p.pictures.drain(..) {
@@ -1033,10 +1151,76 @@ pub struct Video {
     /// The worker's last turn count seen, and when it last changed.
     beat: u32,
     beat_at: u32,
+    /// (DP5, GX9) The shell's video buffers (NV12 or XRGB, their size; the set's count), a picture of ours on its
+    /// video plane; when it last said it couldn't show one (a second's pause before the next try: the CPU draws), or
+    /// that it never can (a shell or display without it); the GPU failed (the CPU turns landscape pictures).
+    vset: Option<VSet>,
+    sets: u32,
+    plane_on: bool,
+    plane_off_at: Option<u32>,
+    no_plane: bool,
+    no_gpu: bool,
+    /// The path last logged and why the CPU draws (`files: video path now`); this window's pictures that went with a
+    /// copy, by [`Copied`]; since when the plane's or the GPU's path waits for a free video buffer.
+    route: (Mode, &'static str),
+    copied: [u32; 3],
+    starved_at: Option<u32>,
+    /// this window: the plane's refusals, the GPU's time, and the VIDEO_SHOW calls' time (µs)
+    refused: u32,
+    gpu_us: u64,
+    show_us: u64,
+    /// (VN5) The Venus pictures the shell holds, by video buffer index (VIDEO_SHARE): let go once `Released`; this
+    /// window's pictures that reached the plane or the GPU without a copy.
+    held: [Option<Frame>; neoui_proto::ipc::VIDEO_COUNT],
+    zero: u32,
 }
 
-/// Pictures straight into the surface; the picture's place in the view; landscape.
-type Key = (bool, (u32, u32, u32, u32), bool);
+/// (DP5, GX9) A video buffer set the shell made for us.
+struct VSet {
+    nv12: bool,
+    w: u32,
+    h: u32,
+    chunks: Vec<e32::chunk::Chunk>,
+}
+
+/// How pictures reach the screen: the CPU (surface or Slint), (DP5) the video plane, (GX9) the GPU and the plane.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Mode {
+    #[default]
+    Cpu,
+    Plane,
+    Gpu,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Plane => "plane (DP5, NV12 on VIG1)",
+            Mode::Gpu => "gpu (GX9, GPU convert+turn, plane scales)",
+            Mode::Cpu => "cpu",
+        }
+    }
+}
+
+/// Why a picture went with a copy (counted per window): the CPU's path (see `files: video path now`); no free video
+/// buffer for [`STARVED_US`] (the shell holds all three); a picture the display or the GPU can't read where it is
+/// (not Venus's, or laid out otherwise).
+#[derive(Clone, Copy)]
+enum Copied {
+    Cpu,
+    NoBuffer,
+    NotShared,
+}
+
+/// How long the plane's or the GPU's path waits for the shell to let a video buffer go before the CPU draws: the
+/// shell holds one on screen, one asked for and one until the frame after it left the screen (1080p, Pixel, run 4).
+const STARVED_US: u32 = 100_000;
+
+/// After the shell refused the plane, the CPU draws this long before the next try.
+const PLANE_RETRY_US: u32 = 1_000_000;
+
+/// Pictures straight into the surface; the picture's place in the view; landscape; (DP5, GX9) how.
+type Key = (bool, (u32, u32, u32, u32), bool, Mode);
 
 pub(crate) fn is_video(name: &str) -> bool {
     matches!(
@@ -1140,6 +1324,20 @@ pub(crate) fn open(st: &mut State, ui: &FilesApp, o: &Open7) -> Result<&'static 
         queue_min: usize::MAX,
         beat: 0,
         beat_at: time::fast_counter(),
+        vset: None,
+        sets: 0,
+        plane_on: false,
+        plane_off_at: None,
+        no_plane: false,
+        no_gpu: false,
+        route: (Mode::Cpu, ""),
+        copied: [0; 3],
+        starved_at: None,
+        refused: 0,
+        gpu_us: 0,
+        show_us: 0,
+        held: Default::default(),
+        zero: 0,
     });
     ui.set_video_error("".into());
     ui.set_video_error_detail("".into());
@@ -1192,20 +1390,145 @@ fn pick(frames: &mut VecDeque<Frame>, now: i64, shown: bool) -> (Option<Frame>, 
 /// Where the next picture goes: the surface rectangle and turn, or None for Slint at this size.
 #[derive(Clone, Copy)]
 struct Spec {
+    /// where the picture shows (the app's surface coordinates) unless Slint draws it
     surface: Option<(Rect, Turn)>,
     w: u32,
     h: u32,
+    mode: Mode,
+}
+
+/// (DP5, GX9) The shell's video buffer for this picture, making the set when its kind or size changes: NV12 the
+/// picture's size for the plane, XRGB turned for the GPU. None: the CPU draws it (no plane now or ever, all held).
+fn video_target(app: &App, v: &mut Video, mode: Mode, f: &Frame) -> Option<Target> {
+    let (w, h) = crate::plane::even(f);
+    let (nv12, bw, bh) = match mode {
+        Mode::Cpu => return None,
+        // (VN5) Venus's own picture: no set, the shell imports it (the first one replaces our set there)
+        Mode::Plane if crate::venus::share(f).is_some() => {
+            v.vset = None;
+            return app.video_free().map(Target::Share);
+        }
+        Mode::Plane => (true, w, h),
+        Mode::Gpu => (false, h, w),
+    };
+    if !make_set(app, v, nv12, bw, bh) {
+        return None;
+    }
+    let s = v.vset.as_ref()?;
+    let index = app.video_free()?;
+    let c = &s.chunks[index];
+    Some(match mode {
+        Mode::Plane => Target::Plane(VideoDst {
+            px: c.base(),
+            len: proto_video_bytes(true, bw, bh),
+            stride: neoui_proto::ipc::video_stride(neoui_proto::ipc::VIDEO_NV12, bw as usize),
+            index,
+        }),
+        _ => Target::Gpu(c.handle(), v.sets, index),
+    })
+}
+
+/// (GX9) The XRGB set for the clip's pictures and the GPU made ready before the first landscape picture with the
+/// controls hidden: made then, they stalled the clip half a second (run 5). Nothing if the set is there already.
+fn warm_gpu(app: &App, w: &Worker, v: &mut Video) {
+    let Some(c) = v.clip.as_ref() else { return };
+    let (pw, ph) = (c.size.0 & !1, c.size.1 & !1);
+    if v.vset
+        .as_ref()
+        .is_some_and(|s| (s.nv12, s.w, s.h) == (false, ph, pw))
+    {
+        return;
+    }
+    // make_set logs the set or why not (then tried again a second later, see poll)
+    if make_set(app, v, false, ph, pw)
+        && let Some(s) = v.vset.as_ref()
+    {
+        let chunks = s.chunks.iter().map(|c| c.handle()).collect();
+        w.conv.warm(chunks, v.sets, pw, ph);
+    }
+}
+
+/// (DP5, GX9) The shell's video buffer set of this kind and size, made if it isn't: false if the shell can't.
+fn make_set(app: &App, v: &mut Video, nv12: bool, bw: u32, bh: u32) -> bool {
+    if !v
+        .vset
+        .as_ref()
+        .is_some_and(|s| (s.nv12, s.w, s.h) == (nv12, bw, bh))
+    {
+        v.vset = None;
+        v.plane_on = false; // a new set takes the old one off the plane
+        match app.video_buffers(nv12, bw as usize, bh as usize) {
+            Ok(chunks) => {
+                v.sets = v.sets.wrapping_add(1);
+                v.vset = Some(VSet {
+                    nv12,
+                    w: bw,
+                    h: bh,
+                    chunks,
+                });
+                dprintln!(
+                    "files: video {} {}x{} on the display's video plane",
+                    if nv12 { "NV12" } else { "GPU XRGB" },
+                    bw,
+                    bh
+                );
+            }
+            Err(e) => {
+                dprintln!("files: video no video plane ({}): the CPU draws", e);
+                if e == e32::sys::err::KERR_NOT_SUPPORTED {
+                    v.no_plane = true;
+                } else {
+                    v.plane_off_at = Some(time::fast_counter());
+                }
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn proto_video_bytes(nv12: bool, w: u32, h: u32) -> usize {
+    use neoui_proto::ipc as p;
+    p::video_bytes(
+        if nv12 {
+            p::VIDEO_NV12
+        } else {
+            p::VIDEO_XRGB8888
+        },
+        w as usize,
+        h as usize,
+    )
 }
 
 fn post(app: &App, w: &Worker, v: &mut Video, spec: Spec, frame: Frame, count: bool, epoch: u32) {
-    let target = match spec
-        .surface
-        .and_then(|(r, turn)| app.raw_target(r).map(|t| Target::Surface(t, turn)))
-    {
+    let planned = video_target(app, v, spec.mode, &frame);
+    let copied = match (spec.mode, &planned) {
+        (Mode::Cpu, _) => Some(Copied::Cpu),
+        (_, None) => Some(Copied::NoBuffer),
+        (_, Some(Target::Plane(_))) => Some(Copied::NotShared),
+        (_, Some(Target::Gpu(..))) if crate::venus::gpu_source(&frame).is_none() => {
+            Some(Copied::NotShared)
+        }
+        _ => None,
+    };
+    if count && let Some(c) = copied {
+        v.copied[c as usize] += 1;
+    }
+    let target = match planned.or_else(|| {
+        spec.surface
+            .filter(|_| spec.mode == Mode::Cpu)
+            .and_then(|(r, turn)| app.raw_target(r).map(|t| Target::Surface(t, turn)))
+    }) {
         Some(t) => t,
+        // (DP5) the shell holds the plane's buffers: a picture in the surface or Slint's would stay over the plane's
+        // (the app's own plane is over the video, protocol 1.27), so this one goes
+        None if spec.mode != Mode::Cpu => {
+            v.dropped += u32::from(count);
+            return;
+        }
         None => Target::Slint(spec.w, spec.h, v.spare.take()),
     };
-    v.pending = Some(matches!(target, Target::Surface(..)));
+    v.pending = Some(!matches!(target, Target::Slint(..)));
     v.posted_at = time::fast_counter();
     w.conv.post(Job {
         layout: v.layout,
@@ -1221,6 +1544,12 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
     let (Some(v), Some(w)) = (st.video.as_mut(), st.videow) else {
         return;
     };
+    // (VN5) the Venus pictures the shell let go go back to Venus
+    for (i, h) in v.held.iter_mut().enumerate() {
+        if h.is_some() && !app.video_holds(i) {
+            *h = None;
+        }
+    }
     let (clip, epoch) = {
         let mut q = w.q.lock();
         if q.n != v.n {
@@ -1278,7 +1607,13 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
     if v.failed {
         return;
     }
-    if v.state == Play::Playing && elapsed_us(v.beat_at) > WORKER_DEAD_US {
+    // before the clip's first picture the worker may be starting VENUSD (its firmware loads in ~1 s) and Venus
+    let dead_us = if v.shown_us < 0 {
+        WORKER_START_US
+    } else {
+        WORKER_DEAD_US
+    };
+    if v.state == Play::Playing && elapsed_us(v.beat_at) > dead_us {
         // shortcut: what the dead thread held stays allocated (no unwinding); the next clip gets a new worker
         dprintln!("files: video worker stopped answering, started again");
         w.spawn_decoder();
@@ -1290,11 +1625,65 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         ui.set_video_frame(Image::default()); // the Slint frame goes: the surface shows the pictures from now
         v.spare = v.showing.take().or(v.spare.take()); // one buffer kept for when the controls come back
     }
-    let key: Key = (!p.controls && playing, p.place(), p.landscape);
+    let raw = !p.controls && playing;
+    // (DP5, GX9) how the pictures go, and why the CPU draws them when it does: a line at each change. The controls
+    // show over the plane: the app's own plane is over it, see-through but for them (protocol 1.27).
+    let (mode, why) = if !playing {
+        (Mode::Cpu, "not playing")
+    } else if v.no_plane {
+        (Mode::Cpu, "no video plane in the shell or display")
+    } else if v
+        .plane_off_at
+        .is_some_and(|t| elapsed_us(t) < PLANE_RETRY_US)
+    {
+        (
+            Mode::Cpu,
+            "the shell refused the plane or its buffers (a second)",
+        )
+    } else if !p.landscape {
+        (Mode::Plane, "")
+    } else if v.no_gpu {
+        (Mode::Cpu, "the GPU failed")
+    } else {
+        (Mode::Gpu, "")
+    };
+    if (mode, why) != v.route {
+        v.route = (mode, why);
+        dprintln!(
+            "files: video path now {}{}{}",
+            mode.name(),
+            if why.is_empty() { "" } else { ": " },
+            why
+        );
+    }
+    if mode == Mode::Cpu && v.plane_on {
+        v.plane_on = false;
+        let _ = app.video_off();
+    }
+    // (DP5, protocol 1.27) on the plane the window is see-through but for the controls, over the shell's video plane
+    ui.set_video_see_through(mode != Mode::Cpu);
+    // key.0: the pictures are not Slint's (the surface's or the plane's)
+    let key: Key = (raw || mode != Mode::Cpu, p.place(), p.landscape, mode);
     let fresh = key != v.key;
     if fresh {
+        if key.0 && !v.key.0 {
+            // (DP5) Slint's picture goes: the app's plane is over the video plane's
+            ui.set_video_frame(Image::default());
+            v.spare = v.showing.take().or(v.spare.take());
+        }
         v.key = key;
         v.layout = v.layout.wrapping_add(1);
+    }
+    // (GX9) landscape while the CPU draws (the controls, a pause, the end): the GPU's set made ready, again a second
+    // after the shell couldn't make it (its room still held by the last set, run 6)
+    if mode == Mode::Cpu
+        && key.2
+        && !v.no_gpu
+        && !v.no_plane
+        && v.plane_off_at
+            .is_none_or(|t| elapsed_us(t) >= PLANE_RETRY_US)
+    {
+        warm_gpu(app, w, v);
     }
     let (x, y, pw, ph) = key.1;
     let spec = Spec {
@@ -1311,6 +1700,7 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         // turned, Slint draws a half-size picture scaled up: 1.5 MB, not 6.2 MB (out of heap on the Pixel, 2026-11-26)
         w: if key.2 { (pw / 2).max(1) } else { pw },
         h: if key.2 { (ph / 2).max(1) } else { ph },
+        mode,
     };
     // the converter's answer; one from before a seek goes
     if v.pending.is_some()
@@ -1324,7 +1714,13 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
             dprintln!("files: video no memory for a {}x{} picture", spec.w, spec.h);
             return fail(ui, w, v, "Files ran out of memory for this video.");
         }
-        v.ready = Some(d);
+        v.gpu_us += u64::from(d.gpu_us);
+        if d.gpu_failed {
+            v.no_gpu = true; // this picture is lost; the next ones the CPU turns
+            v.dropped += u32::from(d.count);
+        } else {
+            v.ready = Some(d);
+        }
     }
     if v.pending.is_some() && elapsed_us(v.posted_at) > CONVERT_DEAD_US {
         dprintln!("files: video converter stopped answering, started again");
@@ -1353,12 +1749,43 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.spare = v.spare.take().or(d.slint.take());
         v.dropped += 1;
     }
-    let due =
-        |d: &Done| d.layout == v.layout && (!d.count || v.shown_us < 0 || d.frame.pts_us <= now);
+    // at the end the clock stops with the sound: a picture past it would never be due, and the last one never reached
+    // Slint (the view stayed black, runs 6-7)
+    let ended = v.state == Play::Ended;
+    let due = |d: &Done| {
+        d.layout == v.layout && (!d.count || v.shown_us < 0 || ended || d.frame.pts_us <= now)
+    };
     if let Some(d) = v.ready.take_if(|d| due(d)) {
         let t0 = time::fast_counter();
         if let Some(r) = d.surface {
             let _ = app.damage(r);
+        }
+        let mut lost = false;
+        if let (Some(i), Some((r, _))) = (d.plane, spec.surface) {
+            let ts = time::fast_counter();
+            let shared = match crate::venus::share(&d.frame) {
+                Some((chunk, g)) if d.share => app.video_share(i, chunk, &g),
+                _ => Ok(()),
+            };
+            match shared.and_then(|()| app.video_show(i, crate::plane::hd(&d.frame), true, r)) {
+                Ok(()) => {
+                    v.plane_on = true;
+                    if d.share {
+                        v.held[i] = Some(d.frame.clone()); // Venus's picture stays until the shell lets it go
+                    }
+                }
+                Err(e) => {
+                    // something of the shell's over us, or not in front: the CPU draws for a while (this one is lost)
+                    if v.refused == 0 {
+                        dprintln!("files: video plane refused ({}): the CPU draws for now", e);
+                    }
+                    v.refused += 1;
+                    v.plane_on = false;
+                    v.plane_off_at = Some(time::fast_counter());
+                    lost = true;
+                }
+            }
+            v.show_us += u64::from(elapsed_us(ts));
         }
         if let Some(b) = d.slint {
             ui.set_video_frame(Image::from_rgb8(b.clone()));
@@ -1366,21 +1793,31 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
             v.slint_layout = d.layout;
         }
         v.present_us += u64::from(elapsed_us(t0));
-        if d.count {
+        if d.count && lost {
+            v.dropped += 1;
+        } else if d.count {
+            v.zero += u32::from(d.zero);
             v.worst_us = v.worst_us.max((now - d.frame.pts_us).abs());
             v.shown_us = d.frame.pts_us;
             v.shown += 1;
         }
-        v.raw = d.surface.is_some();
+        v.raw = d.surface.is_some() || d.plane.is_some();
         v.last = Some(d.frame);
     }
+    // (DP5, GX9) the shell holds all three video buffers: the next picture waits for one a while, not the CPU
+    if mode == Mode::Cpu || app.video_free().is_some() {
+        v.starved_at = None;
+    } else if v.starved_at.is_none() {
+        v.starved_at = Some(time::fast_counter());
+    }
+    let starved = v.starved_at.is_some_and(|t| elapsed_us(t) < STARVED_US);
     // the next picture to the converter: one converted for another layout again, else the next one queued. Not on the
     // turn the surface takes over: Slint clears the area in this turn's redraw first.
     if v.pending.is_none() && !(fresh && key.0) {
         if let Some(mut d) = v.ready.take_if(|d| d.layout != v.layout) {
             v.spare = v.spare.take().or(d.slint.take());
             post(app, w, v, spec, d.frame, d.count, d.epoch);
-        } else if v.ready.is_none() {
+        } else if v.ready.is_none() && !starved {
             let (f, late) = {
                 let mut q = w.q.lock();
                 if q.seeks == epoch {
@@ -1426,12 +1863,13 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         };
         if v.shown > 0 {
             dprintln!(
-                "files: video {}.{} fps shown, {} dropped, worst A/V {} ms{}; decode {} at {} ms (max {}), convert {} ms (own {}), present {} ms, stall {} ms, clock jump {} ms",
+                "files: video {}.{} fps shown, {} dropped, worst A/V {} ms{} {:?}; decode {} at {} ms (max {}), convert {} ms (own {}), present {} ms, stall {} ms, clock jump {} ms",
                 u64::from(v.shown) * 1_000_000 / secs,
                 u64::from(v.shown) * 10_000_000 / secs % 10,
                 v.dropped,
                 v.worst_us / 1000,
                 if v.raw { ", raw" } else { "" },
+                mode,
                 decoded,
                 decode_us / 1000 / u64::from(decoded.max(1)),
                 decode_max / 1000,
@@ -1455,7 +1893,33 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
                 slow[1] / 1000,
                 slow[2] / 1000
             );
+            // (DP5, GX9) how the pictures reached the screen: the CPU's copy (fill), the GPU, the VIDEO_SHOW calls
+            {
+                let n = u64::from(v.converted.max(1));
+                dprintln!(
+                    "files: video path {}: fill {} ms, gpu {} ms, show {} ms; plane refused {}; zero copy {} of {}; copied: cpu path {}, no free buffer {}, not shared {}",
+                    mode.name(),
+                    if mode == Mode::Plane {
+                        v.convert_us / 1000 / n
+                    } else {
+                        v.convert_own_us / 1000 / n
+                    },
+                    v.gpu_us / 1000 / n,
+                    v.show_us / 1000 / u64::from(v.shown.max(1)),
+                    v.refused,
+                    v.zero,
+                    v.shown,
+                    v.copied[Copied::Cpu as usize],
+                    v.copied[Copied::NoBuffer as usize],
+                    v.copied[Copied::NotShared as usize]
+                );
+            }
         }
+        v.gpu_us = 0;
+        v.show_us = 0;
+        v.zero = 0;
+        v.refused = 0;
+        v.copied = [0; 3];
         v.present_us = 0;
         v.convert_us = 0;
         v.convert_own_us = 0;
@@ -1539,6 +2003,7 @@ fn fail(ui: &FilesApp, w: &'static Worker, v: &mut Video, why: &str) {
     v.spare = None;
     w.send(Cmd::Pause);
     ui.set_video_frame(Image::default());
+    ui.set_video_see_through(false);
     ui.set_video_error("Can't play this video".into());
     ui.set_video_error_detail(why.into());
 }
@@ -1557,10 +2022,14 @@ pub(crate) fn settle(st: &mut State) {
         return;
     }
     let playing = v.state == Play::Playing;
-    if v.v
-        .as_ref()
-        .is_some_and(|p| (!p.controls && playing, p.place(), p.landscape) == v.key)
-    {
+    // a plane's picture (the key's mode) is under the controls, not in the surface
+    if v.v.as_ref().is_some_and(|p| {
+        (
+            (!p.controls && playing) || v.key.3 != Mode::Cpu,
+            p.place(),
+            p.landscape,
+        ) == (v.key.0, v.key.1, v.key.2)
+    }) {
         return;
     }
     v.layout = v.layout.wrapping_add(1);
@@ -1610,10 +2079,12 @@ pub(crate) fn act(app: &App, ui: &FilesApp, st: &mut State, a: Act) {
             }
         }
         Act::Rotate => {
-            if let Some(p) = v.v.as_mut() {
-                p.landscape = !p.landscape;
-                app.set_landscape(p.landscape);
-                dprintln!("files: video landscape {}", p.landscape);
+            let Some(p) = v.v.as_mut() else { return };
+            p.landscape = !p.landscape;
+            app.set_landscape(p.landscape);
+            dprintln!("files: video landscape {}", p.landscape);
+            if p.landscape && !v.no_gpu && !v.no_plane {
+                warm_gpu(app, w, v);
             }
         }
         Act::Full => {
@@ -1687,8 +2158,12 @@ pub(crate) fn close(app: &App, ui: &FilesApp, st: &mut State) {
     {
         app.set_landscape(false);
     }
+    if st.video.as_ref().is_some_and(|v| v.plane_on) {
+        let _ = app.video_off();
+    }
     st.video = None;
     ui.set_video_frame(Image::default());
+    ui.set_video_see_through(false);
 }
 
 // ── the place in each clip ───────────────────────────────────────────────────────────────────────────────────────

@@ -301,6 +301,7 @@ mod tests {
             y_stride: 4,
             uv_stride: 2,
             pts_us: 0,
+            hw: None,
         }
     }
 
@@ -336,6 +337,7 @@ mod tests {
             y_stride: 2,
             uv_stride: 1,
             pts_us: 0,
+            hw: None,
         };
         let mut d = vec![0; 4];
         draw(&f, Turn::None, &mut d, 2, 2, 2);
@@ -375,6 +377,7 @@ mod tests {
             y_stride: w as usize,
             uv_stride: w as usize / 2,
             pts_us: 0,
+            hw: None,
         };
         let mut d = vec![0; (w * h) as usize];
         draw(&f, Turn::None, &mut d, w as usize, w, h);
@@ -484,6 +487,7 @@ mod tests {
                 y_stride: pw as usize + 3,
                 uv_stride: pw.div_ceil(2) as usize + 1,
                 pts_us: 0,
+                hw: None,
             };
             for t in [Turn::None, Turn::Quarter, Turn::Half, Turn::ThreeQuarters] {
                 let stride = w as usize + 5;
@@ -508,6 +512,7 @@ mod tests {
             y_stride: 64,
             uv_stride: 32,
             pts_us: 0,
+            hw: None,
         };
         let (w, h, stride) = (50u32, 90u32, 53usize);
         for t in [Turn::None, Turn::Quarter, Turn::Half, Turn::ThreeQuarters] {
@@ -539,6 +544,7 @@ mod tests {
             y_stride: pw as usize + 7,
             uv_stride: cw as usize + 3,
             pts_us: 0,
+            hw: None,
         }
     }
 
@@ -601,6 +607,7 @@ mod tests {
             y_stride: 1280,
             uv_stride: 640,
             pts_us: 0,
+            hw: None,
         };
         for t in [Turn::None, Turn::Quarter, Turn::Half, Turn::ThreeQuarters] {
             let (w, h) = t.size(1080, 607);

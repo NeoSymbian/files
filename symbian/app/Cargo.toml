@@ -13,7 +13,8 @@ crate-type = ["staticlib"]
 test = false
 
 [dependencies]
-e32.workspace = true
+# 256 MB of heap: 1080p H.264 needs about 82 MB with the queue and the references (FA12)
+e32 = { workspace = true, features = ["heap-256m"] }
 neoui-proto.workspace = true
 slint.workspace = true
 neoapp.workspace = true
@@ -31,6 +32,7 @@ neo-format-media.workspace = true
 neo-format-document.workspace = true
 neoaudio.workspace = true
 neovideo.workspace = true
+neogpu.workspace = true
 # NEOCONT's book format and import rule (Apache): the cards Contacts has are marked before Add to Contacts
 contacts.workspace = true
 fs-e32.workspace = true
