@@ -1734,8 +1734,12 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         v.spare = v.spare.take().or(d.slint.take());
         v.dropped += 1;
     }
-    let due =
-        |d: &Done| d.layout == v.layout && (!d.count || v.shown_us < 0 || d.frame.pts_us <= now);
+    // at the end the clock stops with the sound: a picture past it would never be due, and the last one never reached
+    // Slint (the view stayed black, runs 6-7)
+    let ended = v.state == Play::Ended;
+    let due = |d: &Done| {
+        d.layout == v.layout && (!d.count || v.shown_us < 0 || ended || d.frame.pts_us <= now)
+    };
     if let Some(d) = v.ready.take_if(|d| due(d)) {
         let t0 = time::fast_counter();
         if let Some(r) = d.surface {
