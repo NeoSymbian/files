@@ -111,30 +111,8 @@ impl Rig {
         let t0 = e32::time::fast_counter();
         let pitch = (w as usize).next_multiple_of(64);
         let upright_pitch = (w as usize * 4).next_multiple_of(64);
-        if self.size != (w, h) {
-            // shortcut: the old buffers aren't closed (Bo has no Drop at neogpu 9e264eb); a clip of another size leaks
-            // them until Files ends
-            self.nv12 = None;
-            self.upright = Some(Bo::new(self.gpu, upright_pitch * h as usize).map_err(|e| e.0)?);
-            self.size = (w, h);
-        }
-        if self.set != set {
-            for (_, handle, _) in self.dst.drain(..) {
-                let _ = self.gpu.gem_close(handle);
-            }
-            self.set = set;
-        }
-        let (_, dst_handle, dst_iova) = match self.dst.iter().find(|d| d.0 == chunk) {
-            Some(&d) => d,
-            None => {
-                let handle = self.gpu.import(chunk)?;
-                let iova = self.gpu.iova(handle).inspect_err(|_| {
-                    let _ = self.gpu.gem_close(handle);
-                })?;
-                self.dst.push((chunk, handle, iova));
-                (chunk, handle, iova)
-            }
-        };
+        self.prepare(w, h, set)?;
+        let (dst_handle, dst_iova) = self.dst(chunk)?;
         // the source: Venus's picture where it is, else ours, filled by the CPU
         self.forget();
         let (src, src_handle, imported) = match crate::venus::gpu_source(f) {
@@ -187,6 +165,45 @@ impl Rig {
             gpu_us,
             zero: imported,
         })
+    }
+
+    /// (GX9) Ready for `w` × `h` pictures into the shell's XRGB set `set` (its buffers `chunks`) before the first: the
+    /// GPU opened, the upright buffer made and the set imported (~0.5 s at 1080p that dropped pictures, run 5).
+    pub(crate) fn warm(&mut self, chunks: &[i32], set: u32, w: u32, h: u32) -> Result<(), i32> {
+        self.prepare(w, h, set)?;
+        chunks.iter().try_for_each(|&c| self.dst(c).map(drop))
+    }
+
+    /// The upright buffer for `w` × `h` and the imports of set `set` (another set's go).
+    fn prepare(&mut self, w: u32, h: u32, set: u32) -> Result<(), i32> {
+        if self.size != (w, h) {
+            // shortcut: the old buffers aren't closed (Bo has no Drop at neogpu 9e264eb); a clip of another size leaks
+            // them until Files ends
+            let upright_pitch = (w as usize * 4).next_multiple_of(64);
+            self.nv12 = None;
+            self.upright = Some(Bo::new(self.gpu, upright_pitch * h as usize).map_err(|e| e.0)?);
+            self.size = (w, h);
+        }
+        if self.set != set {
+            for (_, handle, _) in self.dst.drain(..) {
+                let _ = self.gpu.gem_close(handle);
+            }
+            self.set = set;
+        }
+        Ok(())
+    }
+
+    /// The shell's video buffer `chunk` imported (GEM handle, GPU address).
+    fn dst(&mut self, chunk: i32) -> Result<(u32, u64), i32> {
+        if let Some(&(_, handle, iova)) = self.dst.iter().find(|d| d.0 == chunk) {
+            return Ok((handle, iova));
+        }
+        let handle = self.gpu.import(chunk)?;
+        let iova = self.gpu.iova(handle).inspect_err(|_| {
+            let _ = self.gpu.gem_close(handle);
+        })?;
+        self.dst.push((chunk, handle, iova));
+        Ok((handle, iova))
     }
 
     /// The Venus chunks only the GPU still holds (their session closed) go.

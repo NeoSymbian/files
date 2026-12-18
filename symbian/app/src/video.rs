@@ -243,6 +243,8 @@ struct Done {
 struct Conv {
     job: Option<Job>,
     done: Option<Done>,
+    /// (GX9) the GPU made ready for a set before its first picture: its buffers, the set's count, the picture's size
+    warm: Option<(Vec<i32>, u32, u32, u32)>,
 }
 
 /// One picture at a time: the UI posts a job, the converter answers with `done`.
@@ -302,7 +304,24 @@ impl Converter {
             if let Some(Ok(r)) = rig.as_mut() {
                 r.forget();
             }
-            let Some(j) = self.q.lock().job.take() else {
+            let (warm, job) = {
+                let mut q = self.q.lock();
+                (q.warm.take(), q.job.take())
+            };
+            if let Some((chunks, set, w, h)) = warm {
+                let t0 = time::fast_counter();
+                let r = rig.get_or_insert_with(crate::plane::Rig::new);
+                let r = r
+                    .as_mut()
+                    .map_err(|e| *e)
+                    .and_then(|r| r.warm(&chunks, set, w, h));
+                dprintln!(
+                    "files: video GPU ready in {} ms ({:?})",
+                    elapsed_us(t0) / 1000,
+                    r
+                );
+            }
+            let Some(j) = job else {
                 continue;
             };
             let d = convert(j, &self.helper, &mut rig);
@@ -313,6 +332,11 @@ impl Converter {
 
     fn post(&self, j: Job) {
         self.q.lock().job = Some(j);
+        self.wake.signal();
+    }
+
+    fn warm(&self, chunks: Vec<i32>, set: u32, w: u32, h: u32) {
+        self.q.lock().warm = Some((chunks, set, w, h));
         self.wake.signal();
     }
 
@@ -1386,6 +1410,25 @@ fn video_target(app: &App, v: &mut Video, mode: Mode, f: &Frame) -> Option<Targe
         Mode::Plane => (true, w, h),
         Mode::Gpu => (false, h, w),
     };
+    if !make_set(app, v, nv12, bw, bh) {
+        return None;
+    }
+    let s = v.vset.as_ref()?;
+    let index = app.video_free()?;
+    let c = &s.chunks[index];
+    Some(match mode {
+        Mode::Plane => Target::Plane(VideoDst {
+            px: c.base(),
+            len: proto_video_bytes(true, bw, bh),
+            stride: neoui_proto::ipc::video_stride(neoui_proto::ipc::VIDEO_NV12, bw as usize),
+            index,
+        }),
+        _ => Target::Gpu(c.handle(), v.sets, index),
+    })
+}
+
+/// (DP5, GX9) The shell's video buffer set of this kind and size, made if it isn't: false if the shell can't.
+fn make_set(app: &App, v: &mut Video, nv12: bool, bw: u32, bh: u32) -> bool {
     if !v
         .vset
         .as_ref()
@@ -1416,22 +1459,11 @@ fn video_target(app: &App, v: &mut Video, mode: Mode, f: &Frame) -> Option<Targe
                 } else {
                     v.plane_off_at = Some(time::fast_counter());
                 }
-                return None;
+                return false;
             }
         }
     }
-    let s = v.vset.as_ref()?;
-    let index = app.video_free()?;
-    let c = &s.chunks[index];
-    Some(match mode {
-        Mode::Plane => Target::Plane(VideoDst {
-            px: c.base(),
-            len: proto_video_bytes(true, bw, bh),
-            stride: neoui_proto::ipc::video_stride(neoui_proto::ipc::VIDEO_NV12, bw as usize),
-            index,
-        }),
-        _ => Target::Gpu(c.handle(), v.sets, index),
-    })
+    true
 }
 
 fn proto_video_bytes(nv12: bool, w: u32, h: u32) -> usize {
@@ -1991,10 +2023,21 @@ pub(crate) fn act(app: &App, ui: &FilesApp, st: &mut State, a: Act) {
             }
         }
         Act::Rotate => {
-            if let Some(p) = v.v.as_mut() {
-                p.landscape = !p.landscape;
-                app.set_landscape(p.landscape);
-                dprintln!("files: video landscape {}", p.landscape);
+            let Some(p) = v.v.as_mut() else { return };
+            p.landscape = !p.landscape;
+            app.set_landscape(p.landscape);
+            dprintln!("files: video landscape {}", p.landscape);
+            // (GX9) the set and the GPU made ready now, not at the first picture with the controls hidden
+            if let (true, false, false, Some(c)) =
+                (p.landscape, v.no_gpu, v.no_plane, v.clip.as_ref())
+            {
+                let (pw, ph) = (c.size.0 & !1, c.size.1 & !1);
+                if make_set(app, v, false, ph, pw)
+                    && let Some(s) = v.vset.as_ref()
+                {
+                    let chunks = s.chunks.iter().map(|c| c.handle()).collect();
+                    w.conv.warm(chunks, v.sets, pw, ph);
+                }
             }
         }
         Act::Full => {
