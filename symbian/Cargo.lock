@@ -2985,7 +2985,7 @@ version = "0.1.0"
 [[package]]
 name = "neoapp"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neoui?rev=1defb901b62714ac433d3f8f041e6eff826bc8a4#1defb901b62714ac433d3f8f041e6eff826bc8a4"
+source = "git+https://github.com/NeoSymbian/neoui?rev=fbc0e468556ae47b3e2c03d2e38d5f6eb9bce9a5#fbc0e468556ae47b3e2c03d2e38d5f6eb9bce9a5"
 dependencies = [
  "e32",
  "neoui-proto",
@@ -3045,7 +3045,7 @@ dependencies = [
 [[package]]
 name = "neoui-proto"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neoui?rev=1defb901b62714ac433d3f8f041e6eff826bc8a4#1defb901b62714ac433d3f8f041e6eff826bc8a4"
+source = "git+https://github.com/NeoSymbian/neoui?rev=fbc0e468556ae47b3e2c03d2e38d5f6eb9bce9a5#fbc0e468556ae47b3e2c03d2e38d5f6eb9bce9a5"
 dependencies = [
  "hmac",
  "pbkdf2",
@@ -3055,7 +3055,7 @@ dependencies = [
 [[package]]
 name = "neovideo"
 version = "0.1.0"
-source = "git+https://github.com/NeoSymbian/neohw?rev=ee4d38fc8e9a6a60dd789d029f4be0f430f36d12#ee4d38fc8e9a6a60dd789d029f4be0f430f36d12"
+source = "git+https://github.com/NeoSymbian/neohw?rev=edbe793a059148671f8fe73d17488fccf2db3912#edbe793a059148671f8fe73d17488fccf2db3912"
 
 [[package]]
 name = "nix"

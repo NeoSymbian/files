@@ -86,6 +86,7 @@ fn yuv_bench(f: &rust_h264::decoder::Frame) {
         y_stride: f.width as usize,
         uv_stride: f.chroma_width() as usize,
         pts_us: 0,
+        hw: None,
     });
 }
 
@@ -109,6 +110,7 @@ fn yuv_synthetic() {
         y_stride: 1280,
         uv_stride: 640,
         pts_us: 0,
+        hw: None,
     };
     pin(6);
     boost(2000);

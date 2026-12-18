@@ -184,6 +184,8 @@ enum Target {
     Plane(VideoDst),
     /// (GX9) Through the GPU, converted and turned, into the shell's XRGB video buffer `index` (chunk handle, set).
     Gpu(i32, u32, usize),
+    /// (DP5, VN5) Venus's own picture as video buffer `index`: nothing to do here, VIDEO_SHARE hands it to the shell.
+    Share(usize),
     /// A Slint image of this size, for under the controls, into the buffer given when it is that size.
     Slint(u32, u32, Option<SharedPixelBuffer<Rgb8Pixel>>),
 }
@@ -223,10 +225,13 @@ struct Done {
     failed: bool,
     /// With the helper: the converter's own share (0 without).
     own_us: u32,
-    /// (DP5, GX9) The video buffer it went into, to VIDEO_SHOW; the GPU's part of `us` (GX9); the GPU failed.
+    /// (DP5, GX9) The video buffer it went into, to VIDEO_SHOW (VIDEO_SHARE first: Venus's own picture); the GPU's
+    /// part of `us` (GX9); the GPU failed; (VN5) it reached its buffer without a copy.
     plane: Option<usize>,
+    share: bool,
     gpu_us: u32,
     gpu_failed: bool,
+    zero: bool,
 }
 
 #[derive(Default)]
@@ -323,13 +328,26 @@ fn convert(j: Job, helper: &Helper, rig: &mut Option<Result<crate::plane::Rig, i
     use core::sync::atomic::Ordering;
     let t0 = time::fast_counter();
     let mut own_us = 0;
-    let (mut plane, mut gpu_us, mut gpu_failed) = (None, 0, false);
+    let (mut plane, mut gpu_us, mut gpu_failed, mut zero) = (None, 0, false, false);
+    // (VN5) a Venus picture the CPU draws (or copies): its pixels copied out of Venus's buffer first
+    let copied = match &j.target {
+        Target::Share(_) => None,
+        Target::Gpu(..) if crate::venus::gpu_source(&j.frame).is_some() => None,
+        _ => crate::venus::pixels(&j.frame),
+    };
+    let f = copied.as_ref().unwrap_or(&j.frame);
+    let share = matches!(j.target, Target::Share(_));
     let (surface, slint, failed) = match j.target {
+        Target::Share(index) => {
+            plane = Some(index);
+            zero = true;
+            (None, None, false)
+        }
         Target::Plane(d) => {
-            let (w, h) = crate::plane::even(&j.frame);
+            let (w, h) = crate::plane::even(f);
             // SAFETY: see `VideoDst`: `len` bytes of the shell's chunk, mapped here, the shell not reading this buffer.
             let px = unsafe { core::slice::from_raw_parts_mut(d.px, d.len) };
-            crate::plane::fill_nv12(&j.frame, px, d.stride, w as usize, h as usize);
+            crate::plane::fill_nv12(f, px, d.stride, w as usize, h as usize);
             plane = Some(d.index);
             (None, None, false)
         }
@@ -338,11 +356,12 @@ fn convert(j: Job, helper: &Helper, rig: &mut Option<Result<crate::plane::Rig, i
             match r
                 .as_mut()
                 .map_err(|e| *e)
-                .and_then(|r| r.run(&j.frame, chunk, set))
+                .and_then(|r| r.run(f, chunk, set))
             {
                 Ok(t) => {
                     own_us = t.fill_us;
                     gpu_us = t.gpu_us;
+                    zero = t.zero;
                     plane = Some(index);
                 }
                 Err(e) => {
@@ -359,7 +378,7 @@ fn convert(j: Job, helper: &Helper, rig: &mut Option<Result<crate::plane::Rig, i
             if helper.on.load(Ordering::Relaxed) && r.w * r.h >= SPLIT_PIXELS && k > 0 {
                 let (mine, theirs) = px.split_at_mut(k as usize * stride);
                 *helper.job.lock() = Some(Part {
-                    frame: &j.frame,
+                    frame: f,
                     px: theirs.as_mut_ptr(),
                     len: theirs.len(),
                     stride,
@@ -369,7 +388,7 @@ fn convert(j: Job, helper: &Helper, rig: &mut Option<Result<crate::plane::Rig, i
                     rows: k..r.h,
                 });
                 helper.wake.signal();
-                yuv::draw_rows(&j.frame, turn, mine, stride, r.w, r.h, 0..k);
+                yuv::draw_rows(f, turn, mine, stride, r.w, r.h, 0..k);
                 own_us = elapsed_us(t0);
                 if !helper.done.wait_timeout(HELPER_WAIT_US) {
                     // shortcut: a helper this late is taken as dead; a slow one would still read this frame
@@ -377,12 +396,12 @@ fn convert(j: Job, helper: &Helper, rig: &mut Option<Result<crate::plane::Rig, i
                     dprintln!("files: video helper stopped answering, the converter goes on alone");
                 }
             } else {
-                yuv::draw(&j.frame, turn, px, stride, r.w, r.h);
+                yuv::draw(f, turn, px, stride, r.w, r.h);
             }
             (Some(r), None, false)
         }
         Target::Slint(w, h, reuse) => {
-            let b = slint_buffer(&j.frame, w, h, reuse);
+            let b = slint_buffer(f, w, h, reuse);
             let failed = b.is_none();
             (None, b, failed)
         }
@@ -398,8 +417,10 @@ fn convert(j: Job, helper: &Helper, rig: &mut Option<Result<crate::plane::Rig, i
         own_us,
         failed,
         plane,
+        share,
         gpu_us,
         gpu_failed,
+        zero,
     }
 }
 
@@ -1089,6 +1110,10 @@ pub struct Video {
     refused: u32,
     gpu_us: u64,
     show_us: u64,
+    /// (VN5) The Venus pictures the shell holds, by video buffer index (VIDEO_SHARE): let go once `Released`; this
+    /// window's pictures that reached the plane or the GPU without a copy.
+    held: [Option<Frame>; neoui_proto::ipc::VIDEO_COUNT],
+    zero: u32,
 }
 
 /// (DP5, GX9) A video buffer set the shell made for us.
@@ -1225,6 +1250,8 @@ pub(crate) fn open(st: &mut State, ui: &FilesApp, o: &Open7) -> Result<&'static 
         refused: 0,
         gpu_us: 0,
         show_us: 0,
+        held: Default::default(),
+        zero: 0,
     });
     ui.set_video_error("".into());
     ui.set_video_error_detail("".into());
@@ -1289,6 +1316,11 @@ fn video_target(app: &App, v: &mut Video, mode: Mode, f: &Frame) -> Option<Targe
     let (w, h) = crate::plane::even(f);
     let (nv12, bw, bh) = match mode {
         Mode::Cpu => return None,
+        // (VN5) Venus's own picture: no set, the shell imports it (the first one replaces our set there)
+        Mode::Plane if crate::venus::share(f).is_some() => {
+            v.vset = None;
+            return app.video_free().map(Target::Share);
+        }
         Mode::Plane => (true, w, h),
         Mode::Gpu => (false, h, w),
     };
@@ -1377,6 +1409,12 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
     let (Some(v), Some(w)) = (st.video.as_mut(), st.videow) else {
         return;
     };
+    // (VN5) the Venus pictures the shell let go go back to Venus
+    for (i, h) in v.held.iter_mut().enumerate() {
+        if h.is_some() && !app.video_holds(i) {
+            *h = None;
+        }
+    }
     let (clip, epoch) = {
         let mut q = w.q.lock();
         if q.n != v.n {
@@ -1544,8 +1582,17 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         let mut lost = false;
         if let (Some(i), Some((r, _))) = (d.plane, spec.surface) {
             let ts = time::fast_counter();
-            match app.video_show(i, crate::plane::hd(&d.frame), r) {
-                Ok(()) => v.plane_on = true,
+            let shared = match crate::venus::share(&d.frame) {
+                Some((chunk, g)) if d.share => app.video_share(i, chunk, &g),
+                _ => Ok(()),
+            };
+            match shared.and_then(|()| app.video_show(i, crate::plane::hd(&d.frame), r)) {
+                Ok(()) => {
+                    v.plane_on = true;
+                    if d.share {
+                        v.held[i] = Some(d.frame.clone()); // Venus's picture stays until the shell lets it go
+                    }
+                }
                 Err(e) => {
                     // something of the shell's over us, or not in front: the CPU draws for a while (this one is lost)
                     if v.refused == 0 {
@@ -1568,6 +1615,7 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
         if d.count && lost {
             v.dropped += 1;
         } else if d.count {
+            v.zero += u32::from(d.zero);
             v.worst_us = v.worst_us.max((now - d.frame.pts_us).abs());
             v.shown_us = d.frame.pts_us;
             v.shown += 1;
@@ -1660,7 +1708,7 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
             if mode != Mode::Cpu || v.refused > 0 {
                 let n = u64::from(v.converted.max(1));
                 dprintln!(
-                    "files: video path {}: fill {} ms, gpu {} ms, show {} ms, colour conversion on the CPU 0 ms; plane refused {}",
+                    "files: video path {}: fill {} ms, gpu {} ms, show {} ms, colour conversion on the CPU 0 ms; plane refused {}; zero copy {} of {}",
                     match mode {
                         Mode::Plane => "plane (DP5, NV12 on VIG1)",
                         Mode::Gpu => "gpu (GX9, GPU convert+turn, plane scales)",
@@ -1673,12 +1721,15 @@ pub(crate) fn poll(app: &App, ui: &FilesApp, st: &mut State) {
                     },
                     v.gpu_us / 1000 / n,
                     v.show_us / 1000 / u64::from(v.shown.max(1)),
-                    v.refused
+                    v.refused,
+                    v.zero,
+                    v.shown
                 );
             }
         }
         v.gpu_us = 0;
         v.show_us = 0;
+        v.zero = 0;
         v.refused = 0;
         v.present_us = 0;
         v.convert_us = 0;

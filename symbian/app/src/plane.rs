@@ -6,8 +6,9 @@
 //! - **GX9, the GPU:** a landscape picture goes as NV12 into a GPU buffer of ours; the GPU converts it to XRGB and
 //!   turns it a quarter clockwise into the shell's (XRGB) video buffer, which the display scales onto the screen.
 //!
-//! The frame source is [`fill_nv12`]: today the software decoder's I420 [`Frame`]; Venus's linear NV12 (VN5) would be
-//! one row copy per plane there, or none if the decoder writes into the buffer itself.
+//! (VN5) A Venus picture is shown or converted where Venus wrote it: the shell imports its chunk for the plane
+//! (`VIDEO_SHARE`, video.rs), the GPU reads it ([`crate::venus::gpu_source`]). [`fill_nv12`] is the copy for the rest
+//! (the software decoders, a VENUSD before 1.1, a picture the display or the GPU can't take as it is).
 
 use e32::gpu::Gpu;
 use neo_format_media::av::video::Frame;
@@ -25,8 +26,10 @@ pub(crate) fn hd(f: &Frame) -> bool {
     f.height >= 720 || f.width >= 1280
 }
 
-/// The frame-source seam: `f`'s `w` × `h` (even) top left into `dst` as NV12, `stride` bytes per line, Y then
-/// interleaved Cb Cr. `dst` is write-combined: written once, in order, never read.
+/// The copy: `f`'s `w` × `h` (even) top left into `dst` as NV12, `stride` bytes per line, Y then interleaved Cb Cr.
+/// `dst` is write-combined: written once, in order, never read, and only in whole-row copies (memcpy's wide stores):
+/// the Cb Cr pairs stored two bytes at a time took 14 ms for a 720p picture (Pixel, 2026-12-18), so each row is
+/// interleaved in cached memory first.
 pub(crate) fn fill_nv12(f: &Frame, dst: &mut [u8], stride: usize, w: usize, h: usize) {
     let (y, uv) = dst.split_at_mut(stride * h);
     for (row, out) in y.chunks_exact_mut(stride).take(h).enumerate() {
@@ -34,19 +37,18 @@ pub(crate) fn fill_nv12(f: &Frame, dst: &mut [u8], stride: usize, w: usize, h: u
         out[..w].copy_from_slice(src);
     }
     let cw = w / 2;
+    let mut line = alloc::vec![0u8; cw * 2];
     for (row, out) in uv.chunks_exact_mut(stride).take(h / 2).enumerate() {
         let at = row * f.uv_stride;
-        let (u, v) = (&f.u[at..at + cw], &f.v[at..at + cw]);
-        // Cb Cr pairs written in order: the write-combining buffer merges them
-        for ((pair, &cb), &cr) in out[..cw * 2]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(u)
-            .zip(v)
-        {
-            *pair = [cb, cr];
-        }
+        interleave(&f.u[at..at + cw], &f.v[at..at + cw], &mut line);
+        out[..cw * 2].copy_from_slice(&line);
+    }
+}
+
+/// Cb and Cr into pairs.
+fn interleave(u: &[u8], v: &[u8], out: &mut [u8]) {
+    for ((pair, &cb), &cr) in out.as_chunks_mut::<2>().0.iter_mut().zip(u).zip(v) {
+        *pair = [cb, cr];
     }
 }
 
@@ -65,10 +67,12 @@ pub(crate) struct Rig {
     dst: alloc::vec::Vec<(i32, u32, u64)>,
 }
 
-/// What one picture cost: the CPU's copy into the NV12 buffer, the GPU's conversion and turn (µs).
+/// What one picture cost: the CPU's copy into the NV12 buffer (or the import of Venus's), the GPU's conversion and
+/// turn (µs); whether it was Venus's own picture (no copy).
 pub(crate) struct GpuTimes {
     pub fill_us: u32,
     pub gpu_us: u32,
+    pub zero: bool,
 }
 
 impl Rig {
@@ -93,7 +97,8 @@ impl Rig {
     }
 
     /// `f` converted and turned a quarter clockwise into the shell's XRGB video buffer `chunk` (of video set `set`:
-    /// `h` × `w`, [`proto::video_stride`] bytes per line), waiting for the GPU.
+    /// `h` × `w`, [`proto::video_stride`] bytes per line), waiting for the GPU. A Venus picture is read where it is
+    /// (imported for this picture: VENUSD's buffers change with each clip); `f` has its pixels otherwise.
     pub(crate) fn run(&mut self, f: &Frame, chunk: i32, set: u32) -> Result<GpuTimes, i32> {
         let (w, h) = even(f);
         let t0 = e32::time::fast_counter();
@@ -102,7 +107,7 @@ impl Rig {
         if self.size != (w, h) {
             // shortcut: the old buffers aren't closed (Bo has no Drop at neogpu 9e264eb); a clip of another size leaks
             // them until Files ends
-            self.nv12 = Some(Bo::new(self.gpu, pitch * h as usize * 3 / 2).map_err(|e| e.0)?);
+            self.nv12 = None;
             self.upright = Some(Bo::new(self.gpu, upright_pitch * h as usize).map_err(|e| e.0)?);
             self.size = (w, h);
         }
@@ -123,18 +128,68 @@ impl Rig {
                 (chunk, handle, iova)
             }
         };
-        let (Some(nv12), Some(upright)) = (self.nv12.as_mut(), self.upright.as_ref()) else {
-            return Err(e32::sys::err::KERR_GENERAL);
+        // the source: Venus's picture where it is, else ours, filled by the CPU
+        let (src, src_handle, imported) = match crate::venus::gpu_source(f) {
+            Some((chunk, yo, uvo, row)) => {
+                let handle = self.gpu.import(chunk)?;
+                let iova = self.gpu.iova(handle).inspect_err(|_| {
+                    let _ = self.gpu.gem_close(handle);
+                })?;
+                let src = Nv12 {
+                    y: iova + u64::from(yo),
+                    uv: iova + u64::from(uvo),
+                    y_pitch: row,
+                    uv_pitch: row,
+                    w,
+                    h,
+                };
+                (src, handle, true)
+            }
+            None => {
+                if self.nv12.is_none() {
+                    self.nv12 =
+                        Some(Bo::new(self.gpu, pitch * h as usize * 3 / 2).map_err(|e| e.0)?);
+                }
+                let Some(nv12) = self.nv12.as_mut() else {
+                    return Err(e32::sys::err::KERR_GENERAL);
+                };
+                fill_nv12(f, nv12.bytes(), pitch, w as usize, h as usize);
+                let src = Nv12 {
+                    y: nv12.iova,
+                    uv: nv12.iova + (pitch * h as usize) as u64,
+                    y_pitch: pitch as u32,
+                    uv_pitch: pitch as u32,
+                    w,
+                    h,
+                };
+                (src, nv12.handle, false)
+            }
         };
-        fill_nv12(f, nv12.bytes(), pitch, w as usize, h as usize);
         let fill_us = elapsed_us(t0);
-        let src = Nv12 {
-            y: nv12.iova,
-            uv: nv12.iova + (pitch * h as usize) as u64,
-            y_pitch: pitch as u32,
-            uv_pitch: pitch as u32,
-            w,
-            h,
+        let r = self.convert(f, &src, src_handle, (dst_handle, dst_iova), upright_pitch);
+        if imported {
+            let _ = self.gpu.gem_close(src_handle);
+        }
+        let gpu_us = r?;
+        Ok(GpuTimes {
+            fill_us,
+            gpu_us,
+            zero: imported,
+        })
+    }
+
+    /// The GPU's part of [`Self::run`]: `src` (GEM handle `src_handle`) to XRGB, turned into `dst`; its time (µs).
+    fn convert(
+        &mut self,
+        f: &Frame,
+        src: &Nv12,
+        src_handle: u32,
+        (dst_handle, dst_iova): (u32, u64),
+        upright_pitch: usize,
+    ) -> Result<u32, i32> {
+        let (w, h) = (src.w, src.h);
+        let Some(upright) = self.upright.as_ref() else {
+            return Err(e32::sys::err::KERR_GENERAL);
         };
         let mid = Surface {
             iova: upright.iova,
@@ -153,7 +208,7 @@ impl Rig {
         let c = Compute::new(Chip::A615, self.shaders.iova, self.scratch.iova);
         let mut cb = CmdBuf::new();
         let matrix = if hd(f) { Matrix::Bt709 } else { Matrix::Bt601 };
-        c.nv12_to_xrgb(&mut cb, &src, &mid, matrix)
+        c.nv12_to_xrgb(&mut cb, src, &mid, matrix)
             .and_then(|()| c.rotate(&mut cb, &mid, &out, Rotation::Deg90))
             .map_err(|_| e32::sys::err::KERR_ARGUMENT)?;
         let bos = [
@@ -166,7 +221,7 @@ impl Rig {
                 write: true,
             },
             BoRef {
-                handle: nv12.handle,
+                handle: src_handle,
                 write: false,
             },
             BoRef {
@@ -181,10 +236,7 @@ impl Rig {
         let t1 = e32::time::fast_counter();
         let fence = self.sub.submit(cb.as_slice(), &bos).map_err(|e| e.0)?;
         self.sub.wait(fence).map_err(|e| e.0)?;
-        Ok(GpuTimes {
-            fill_us,
-            gpu_us: elapsed_us(t1),
-        })
+        Ok(elapsed_us(t1))
     }
 }
 

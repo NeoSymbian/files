@@ -8,8 +8,8 @@ members = ["app", "fs-e32", "vbench"]
 
 [workspace.dependencies]
 e32 = { git = "https://github.com/NeoSymbian/e32-rs", rev = "3e54ea2559ac059f4a30c4cbcd8b028864fe391b", features = ["critical-section"] }
-neoui-proto = { git = "https://github.com/NeoSymbian/neoui", rev = "1defb901b62714ac433d3f8f041e6eff826bc8a4" }
-neoapp = { git = "https://github.com/NeoSymbian/neoui", rev = "1defb901b62714ac433d3f8f041e6eff826bc8a4" }
+neoui-proto = { git = "https://github.com/NeoSymbian/neoui", rev = "fbc0e468556ae47b3e2c03d2e38d5f6eb9bce9a5" }
+neoapp = { git = "https://github.com/NeoSymbian/neoui", rev = "fbc0e468556ae47b3e2c03d2e38d5f6eb9bce9a5" }
 slint = { version = "=1.18.1", default-features = false, features = ["compat-1-2", "unsafe-single-threaded", "libm", "renderer-software"] }
 files-core = { path = "../crates/files-core" }
 neo-fs = { path = "../crates/neo-fs" }
@@ -29,7 +29,7 @@ fs-e32 = { path = "fs-e32" }
 neoaudio = { git = "https://github.com/NeoSymbian/neohw", rev = "231a7a14967604bfa173ecbb72c25bb4f6cbd15b" }
 files-ui = { path = "../crates/files-ui" }
 # NeoSymbian/neohw: NeoVideo, the hardware video decoder's contract (VENUSD.EXE on Venus, VN6; Apache-2.0)
-neovideo = { git = "https://github.com/NeoSymbian/neohw", rev = "ee4d38fc8e9a6a60dd789d029f4be0f430f36d12" }
+neovideo = { git = "https://github.com/NeoSymbian/neohw", rev = "edbe793a059148671f8fe73d17488fccf2db3912" }
 # NeoSymbian/neogpu: the Adreno's compute kernels over e32::gpu (GX9: NV12 -> XRGB and the quarter turn of a landscape
 # video on the GPU; Apache-2.0). Its e32 pin is ours.
 neogpu = { git = "https://github.com/NeoSymbian/neogpu", rev = "9e264ebafd0e320c6e7f5288b290203b7a54557a", features = ["e32"] }
